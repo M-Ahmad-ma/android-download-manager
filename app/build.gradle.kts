@@ -49,7 +49,6 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     implementation("androidx.webkit:webkit:1.18.0")
-    implementation("androidx.browser:browser:1.8.0")
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

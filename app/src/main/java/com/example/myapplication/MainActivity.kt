@@ -2,17 +2,20 @@ package com.example.myapplication
 
 import android.Manifest
 import android.app.DownloadManager
-import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Message
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -23,12 +26,13 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.browser.customtabs.CustomTabsClient
-import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,9 +45,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -51,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +78,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import org.json.JSONTokener
 import java.net.HttpURLConnection
 import java.net.URI
@@ -85,6 +94,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
         incomingUrl = extractSharedUrl(intent)
 
         enableEdgeToEdge()
@@ -119,77 +131,78 @@ private fun extractSharedUrl(intent: Intent?): String {
     return intent.dataString?.trim().orEmpty()
 }
 
-private val CHROME_PACKAGES = listOf(
-    "com.android.chrome",
-    "com.chrome.beta",
-    "com.chrome.dev",
-    "com.chrome.canary"
-)
-
-/**
- * Opens a link in a real browser (Chrome preferred) using Chrome Custom Tabs.
- * The package is set explicitly because otherwise Android may hand the URL to an
- * installed social app (e.g. Instagram), which opens its own in-app browser instead.
- */
-fun openInChrome(context: Context, rawUrl: String) {
-    val uri = Uri.parse(normalizePageUrl(rawUrl))
-    val pm = context.packageManager
-    val browseIntent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
-
-    val targetPackage = CHROME_PACKAGES.firstOrNull { pkg ->
-        pm.resolveActivity(
-            Intent(browseIntent).setPackage(pkg),
-            PackageManager.MATCH_DEFAULT_ONLY
-        ) != null
-    } ?: runCatching { CustomTabsClient.getPackageName(context, null) }.getOrNull()
-
-    Log.i(TAG, "openInChrome: url=$uri targetPackage=$targetPackage")
-
-    val customTabIntent = CustomTabsIntent.Builder()
-        .setShowTitle(true)
-        .setShareState(CustomTabsIntent.SHARE_STATE_ON)
-        .build()
-
-    val intent = customTabIntent.intent.apply {
-        data = uri
-        addCategory(Intent.CATEGORY_BROWSABLE)
-        if (targetPackage != null) {
-            setPackage(targetPackage)
-        }
-    }
-
-    try {
-        if (targetPackage == null) {
-            val fallback = Intent(browseIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(Intent.createChooser(fallback, "Open link with"))
-        } else {
-            context.startActivity(intent)
-        }
-    } catch (e: ActivityNotFoundException) {
-        Log.e(TAG, "openInChrome: no activity for $uri", e)
-        val fallback = Intent(browseIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(Intent.createChooser(fallback, "Open link with")) }
-    }
-}
-
 /**
  * WebView's default UA contains "; wv" and "Version/4.0", which makes some sites
  * (including Instagram) show a restricted/login-blocked page. Stripping those tokens
  * makes the embedded browser present itself like Chrome.
  */
 fun chromeLikeUserAgent(context: Context): String {
-    return WebSettings.getDefaultUserAgent(context)
-        .replace("; wv", "")
-        .replace(" Version/4.0", "")
+    val defaultUa = WebSettings.getDefaultUserAgent(context)
+    val chromeVersion = Regex("Chrome/([0-9.]+)")
+        .find(defaultUa)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?: "131.0.0.0"
+    val androidVersion = Build.VERSION.RELEASE?.ifBlank { "13" } ?: "13"
+    val model = Build.MODEL
+        ?.replace(Regex("[^A-Za-z0-9 _-]"), " ")
+        ?.trim()
+        ?.ifBlank { "Android Device" }
+        ?: "Android Device"
+    // The default WebView UA contains "; wv", "Version/4.0" and "Build/..." tokens which
+    // sites can use to detect/restrict embedded browsers. Build a normal Chrome UA instead.
+    return "Mozilla/5.0 (Linux; Android $androidVersion; $model) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/$chromeVersion Mobile Safari/537.36"
+}
+
+private fun isInstagramLoginUrl(uri: Uri): Boolean {
+    val host = uri.host?.lowercase().orEmpty()
+    val path = uri.path?.lowercase().orEmpty()
+    return (host == "instagram.com" || host.endsWith(".instagram.com")) &&
+        path.startsWith("/accounts/login")
+}
+
+private fun isPostPageUrl(uri: Uri): Boolean {
+    val host = uri.host?.lowercase().orEmpty()
+    val path = uri.path?.lowercase().orEmpty()
+    if (host != "instagram.com" && !host.endsWith(".instagram.com")) return false
+    return path.startsWith("/p/") ||
+        path.startsWith("/reel/") ||
+        path.startsWith("/reels/") ||
+        path.startsWith("/tv/")
 }
 
 
+private val URL_SCHEME_REGEX = Regex("https?://", RegexOption.IGNORE_CASE)
+
+/**
+ * Cleans manual/share-sheet input. If multiple links get concatenated by a bad paste
+ * (e.g. "...==https://..."), keep only the first URL and strip trailing punctuation.
+ */
+fun cleanUserInputUrl(raw: String): String {
+    var value = raw.trim()
+    if (value.isEmpty()) return ""
+
+    val firstScheme = URL_SCHEME_REGEX.find(value)
+    if (firstScheme != null) {
+        value = value.substring(firstScheme.range.first)
+        val secondScheme = URL_SCHEME_REGEX.find(value, firstScheme.value.length)
+        if (secondScheme != null) {
+            value = value.substring(0, secondScheme.range.first)
+        }
+    }
+    return value
+        .takeWhile { !it.isWhitespace() }
+        .trimEnd('.', ',', ';', ')', ']', '}')
+}
+
 fun normalizePageUrl(urlString: String): String {
-    val trimmed = urlString.trim()
+    val cleaned = cleanUserInputUrl(urlString)
+    if (cleaned.isBlank()) return ""
     return if (
-        trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
-    ) trimmed else "https://$trimmed"
+        cleaned.startsWith("http://", ignoreCase = true) ||
+            cleaned.startsWith("https://", ignoreCase = true)
+    ) cleaned else "https://$cleaned"
 }
 
 private data class UrlProbe(
@@ -306,44 +319,142 @@ suspend fun isHtmlUrl(urlString: String): Boolean = withContext(Dispatchers.IO) 
     }
 }
 
+private enum class LinkType { HTML, FILE }
+
 @Composable
 fun ParseUrl(initialUrl: String = "") {
-    var url by remember { mutableStateOf(initialUrl) }
-    var isHtml by remember { mutableStateOf<Boolean?>(null) }
+    var pendingUrl by remember { mutableStateOf("") }
+    var currentUrl by remember { mutableStateOf("") }
+    var linkType by remember { mutableStateOf<LinkType?>(null) }
+    var isChecking by remember { mutableStateOf(false) }
+
+    fun openLink(raw: String) {
+        val cleaned = cleanUserInputUrl(raw)
+        if (cleaned.isBlank()) return
+        val normalized = normalizePageUrl(cleaned)
+        Log.i(TAG, "ParseUrl: input='$raw' -> cleaned='$normalized'")
+        pendingUrl = normalized
+        currentUrl = ""
+        linkType = null
+        isChecking = true
+    }
 
     // Handles links sent from other apps via the Android share sheet.
     LaunchedEffect(initialUrl) {
-        if (initialUrl.isNotBlank() && initialUrl != url) {
-            url = initialUrl
+        if (initialUrl.isNotBlank()) {
+            openLink(initialUrl)
         }
     }
 
-    LaunchedEffect(url) {
-        val trimmed = url.trim()
-        if (trimmed.isBlank()) {
-            isHtml = null
+    LaunchedEffect(pendingUrl) {
+        if (pendingUrl.isBlank()) {
+            isChecking = false
             return@LaunchedEffect
         }
-        delay(500)
-        val result = isHtmlUrl(trimmed)
-        Log.i(TAG, "ParseUrl: '$trimmed' -> isHtml=$result, showing ${if (result) "SimpleWebView" else "DownloadScreen"}")
-        isHtml = result
+        isChecking = true
+        delay(300)
+        val result = isHtmlUrl(pendingUrl)
+        Log.i(
+            TAG,
+            "ParseUrl: '$pendingUrl' -> isHtml=$result, showing " +
+                if (result) "InAppBrowser" else "DownloadScreen"
+        )
+        currentUrl = pendingUrl
+        linkType = if (result) LinkType.HTML else LinkType.FILE
+        isChecking = false
     }
 
-    when (isHtml) {
-        true -> SimpleWebView(url = normalizePageUrl(url))
-        false -> DownloadScreen(initialUrl = normalizePageUrl(url))
-        else -> Box(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            TextField(
-                value = url,
-                onValueChange = { url = it },
-                placeholder = { Text("Enter a url") },
-                modifier = Modifier.fillMaxWidth()
+    when (linkType) {
+        LinkType.HTML -> key(currentUrl) {
+            InAppBrowser(
+                url = currentUrl,
+                onExit = {
+                    linkType = null
+                    currentUrl = ""
+                    pendingUrl = ""
+                },
+                onOpenUrl = { newUrl -> openLink(newUrl) }
             )
         }
+        LinkType.FILE -> DownloadScreen(
+            initialUrl = currentUrl,
+            onExit = {
+                linkType = null
+                currentUrl = ""
+                pendingUrl = ""
+            }
+        )
+        null -> if (isChecking) {
+            CheckingScreen()
+        } else {
+            StartScreen(onOpen = { openLink(it) })
+        }
+    }
+}
+
+@Composable
+fun StartScreen(onOpen: (String) -> Unit) {
+    // Always starts empty so pasting a new link never appends to an old URL.
+    var text by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "PostSaver",
+            style = MaterialTheme.typography.headlineMedium
+        )
+        Text(
+            text = "Paste a link from Instagram, TikTok, Facebook or any website. " +
+                "The built-in browser lets you log in and pick the images to save.",
+            modifier = Modifier.padding(top = 8.dp, bottom = 20.dp)
+        )
+        TextField(
+            value = text,
+            onValueChange = { text = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            placeholder = { Text("https://www.instagram.com/p/...") }
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { onOpen(text) },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Open Link")
+            }
+            if (text.isNotBlank()) {
+                TextButton(onClick = { text = "" }) {
+                    Text("Clear")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CheckingScreen() {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        CircularProgressIndicator()
+        Text(
+            text = "Opening link…",
+            modifier = Modifier.padding(top = 12.dp)
+        )
     }
 }
 
@@ -506,7 +617,7 @@ fun enqueueImageDownload(
 }
 
 /**
- * Returns a function that downloads the given image URLs into Pictures/MyApplication,
+ * Returns a function that downloads the given image URLs into Pictures,
  * requesting the legacy storage permission on Android 9 and below when needed.
  */
 @Composable
@@ -533,7 +644,7 @@ fun rememberImageDownloader(pageUrl: String, onStatus: (String) -> Unit): (List<
                     }
                 } == true
                 currentOnStatus(
-                    if (successful) "Image saved to Pictures/MyApplication" else "Download failed"
+                    if (successful) "Image saved to Pictures" else "Download failed"
                 )
             }
         }
@@ -599,6 +710,27 @@ fun rememberImageDownloader(pageUrl: String, onStatus: (String) -> Unit): (List<
         }
     }
 }
+
+private const val PAGE_DIAGNOSTICS_JS = """
+(function() {
+  try {
+    const body = document.body;
+    const text = body ? (body.innerText || '') : '';
+    return JSON.stringify({
+      url: location.href,
+      title: document.title || '',
+      readyState: document.readyState,
+      bodyChildren: body ? body.children.length : -1,
+      bodyTextLength: text.length,
+      bodyText: text.replace(/\s+/g, ' ').trim().slice(0, 160),
+      inputsFormsButtons: document.querySelectorAll('input, form, button').length,
+      htmlLength: document.documentElement ? document.documentElement.outerHTML.length : 0
+    });
+  } catch (e) {
+    return JSON.stringify({ error: String(e) });
+  }
+})()
+"""
 
 private const val IMAGE_EXTRACTION_JS = """
 (function() {
@@ -697,17 +829,87 @@ private const val IMAGE_EXTRACTION_JS = """
 """
 
 @Composable
-fun SimpleWebView(url: String) {
-    val context = LocalContext.current
+fun InAppBrowser(
+    url: String,
+    onExit: () -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
     val seenUrls = remember { ConcurrentHashMap.newKeySet<String>() }
     val images = remember { mutableStateListOf<String>() }
     val selected = remember { mutableStateOf<Set<String>>(emptySet()) }
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
-    var expanded by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("") }
     val interceptedUrls = remember { ConcurrentHashMap.newKeySet<String>() }
     val domImagesFound = remember { AtomicBoolean(false) }
+    var showImagesPanel by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    var progress by remember { mutableStateOf(0) }
+    var addressText by remember { mutableStateOf(url) }
+    var currentPageUrl by remember { mutableStateOf(url) }
+    var lastPostUrl by remember {
+        mutableStateOf(if (isPostPageUrl(Uri.parse(url))) url else "")
+    }
+    var loginNextRewritten by remember { mutableStateOf(false) }
+    var pageLoaderText by remember { mutableStateOf<String?>(null) }
+    var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
+
+    fun isLoginOrChallenge(value: String?): Boolean {
+        if (value.isNullOrBlank()) return false
+        return isInstagramLoginUrl(Uri.parse(value)) ||
+            value.contains("challenge", ignoreCase = true)
+    }
+
+    fun trackPageUrl(value: String?) {
+        if (value.isNullOrBlank()) return
+        currentPageUrl = value
+        addressText = value
+        if (isPostPageUrl(Uri.parse(value))) {
+            lastPostUrl = value
+        }
+        pageLoaderText = if (isLoginOrChallenge(value)) "Loading login page…" else null
+    }
+
+    fun maybeRewriteLoginUrl(view: WebView, target: Uri): Boolean {
+        if (loginNextRewritten || !isInstagramLoginUrl(target)) return false
+        if (lastPostUrl.isBlank() || !isPostPageUrl(Uri.parse(lastPostUrl))) return false
+        val next = target.getQueryParameter("next")
+        if (!next.isNullOrBlank() && next != "/") return false
+        val fixed = target.buildUpon()
+            .encodedQuery("next=${Uri.encode(lastPostUrl)}")
+            .build()
+            .toString()
+        loginNextRewritten = true
+        Log.d(TAG, "Login URL next adjusted to current post: $fixed")
+        view.loadUrl(fixed)
+        return true
+    }
+
+    fun updateNavState(view: WebView?) {
+        canGoBack = view?.canGoBack() == true
+        canGoForward = view?.canGoForward() == true
+    }
+
+    fun submitAddress() {
+        val target = normalizePageUrl(addressText)
+        if (target.isBlank()) return
+        val view = webViewHolder[0]
+        if (view != null && target == currentPageUrl) {
+            view.loadUrl(target)
+        } else {
+            Log.d(TAG, "InAppBrowser: address submitted '$target'")
+            onOpenUrl(target)
+        }
+    }
+
+    BackHandler {
+        val view = webViewHolder[0]
+        if (view?.canGoBack() == true) {
+            view.goBack()
+        } else {
+            onExit()
+        }
+    }
 
     val publishImages: (Collection<String>) -> Unit = remember {
         { candidates ->
@@ -761,9 +963,54 @@ fun SimpleWebView(url: String) {
     }
 
     val requestDownloads = rememberImageDownloader(
-        pageUrl = normalizePageUrl(url),
+        pageUrl = normalizePageUrl(currentPageUrl),
         onStatus = { status = it }
     )
+
+    val logPageDiagnostics = remember {
+        { view: WebView, reason: String ->
+            runCatching {
+                view.evaluateJavascript(PAGE_DIAGNOSTICS_JS) { result ->
+                    Log.d(TAG, "Page diagnostics [$reason]: $result")
+                }
+            }
+            Unit
+        }
+    }
+
+    fun checkLoginContent(view: WebView, attempt: Int) {
+        runCatching {
+            view.evaluateJavascript(PAGE_DIAGNOSTICS_JS) { result ->
+                val raw = runCatching {
+                    when (val parsed = JSONTokener(result).nextValue()) {
+                        is String -> parsed
+                        is JSONObject -> parsed.toString()
+                        else -> null
+                    }
+                }.getOrNull()
+                val json = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val textLength = json?.optInt("bodyTextLength", 0) ?: 0
+                val inputs = json?.optInt("inputsFormsButtons", 0) ?: 0
+                Log.d(TAG, "Page diagnostics [loginCheck#$attempt]: ${raw ?: result}")
+
+                if (textLength > 0 || inputs > 0) {
+                    pageLoaderText = null
+                    return@evaluateJavascript
+                }
+                if (attempt < 6) {
+                    scope.launch {
+                        delay(if (attempt == 0) 800 else 1_500)
+                        val current = webViewHolder[0]
+                        if (current != null && isLoginOrChallenge(current.url)) {
+                            checkLoginContent(current, attempt + 1)
+                        }
+                    }
+                } else {
+                    pageLoaderText = null
+                }
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -778,244 +1025,476 @@ fun SimpleWebView(url: String) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    tag = url
-                    webViewHolder[0] = this
-                    settings.userAgentString = chromeLikeUserAgent(ctx)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.loadsImagesAutomatically = true
-                    settings.javaScriptCanOpenWindowsAutomatically = true
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    Log.d(TAG, "WebView created UA=${settings.userAgentString}")
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                            Log.d(
-                                TAG,
-                                "JS console: ${consoleMessage?.message()} " +
-                                    "(${consoleMessage?.sourceId()}:${consoleMessage?.lineNumber()})"
-                            )
-                            return true
-                        }
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Browser address bar + progress.
+        Surface(tonalElevation = 2.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onExit) {
+                        Text("Home")
                     }
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean {
-                            val scheme = request?.url?.scheme?.lowercase()
-                            if (scheme == "http" || scheme == "https") return false
-                            // Never hand navigation over to the Instagram app (or other deep links).
-                            Log.d(TAG, "Blocked non-web navigation: ${request?.url}")
-                            return true
+                    TextField(
+                        value = addressText,
+                        onValueChange = { addressText = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        shape = RoundedCornerShape(20.dp),
+                        placeholder = { Text("Paste link") },
+                        trailingIcon = {
+                            if (addressText.isNotEmpty()) {
+                                Text(
+                                    text = "✕",
+                                    modifier = Modifier
+                                        .clickable { addressText = "" }
+                                        .padding(8.dp)
+                                )
+                            }
+                        }
+                    )
+                    TextButton(onClick = { submitAddress() }) {
+                        Text("Go")
+                    }
+                }
+                if (progress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        // Web page area.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        // Compose's AndroidView defaults to WRAP_CONTENT LayoutParams.
+                        // With WRAP_CONTENT, this WebView evaluates CSS vh/dvh units as 0px,
+                        // which collapses height:100% pages (e.g. the Instagram login page).
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        tag = url
+                        webViewHolder[0] = this
+                        settings.userAgentString = chromeLikeUserAgent(ctx)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.loadsImagesAutomatically = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        // Without this + onCreateWindow below, login buttons that use
+                        // target="_blank" / window.open silently do nothing.
+                        settings.setSupportMultipleWindows(true)
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        Log.d(TAG, "WebView created UA=${settings.userAgentString}")
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val main = view ?: return false
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                Log.d(
+                                    TAG,
+                                    "WebView requested new window (dialog=$isDialog, " +
+                                        "userGesture=$isUserGesture); routing to main browser"
+                                )
+                                // Popup windows (login buttons often use target=_blank) are routed
+                                // back into the main browser so the user sees the page.
+                                val popup = WebView(main.context).apply {
+                                    settings.userAgentString = chromeLikeUserAgent(context)
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.javaScriptCanOpenWindowsAutomatically = true
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            popupView: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val target = request?.url?.toString()
+                                            if (target != null && (
+                                                    target.startsWith("http://", ignoreCase = true) ||
+                                                        target.startsWith("https://", ignoreCase = true)
+                                                    )
+                                            ) {
+                                                Log.d(TAG, "Popup URL opened in main browser: $target")
+                                                main.post {
+                                                    main.loadUrl(target)
+                                                    runCatching { popupView?.destroy() }
+                                                }
+                                                return true
+                                            }
+                                            return false
+                                        }
+                                    }
+                                }
+                                transport.webView = popup
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress
+                            }
+
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                Log.d(
+                                    TAG,
+                                    "JS console: ${consoleMessage?.message()} " +
+                                        "(${consoleMessage?.sourceId()}:${consoleMessage?.lineNumber()})"
+                                )
+                                return true
+                            }
                         }
 
-                        override fun doUpdateVisitedHistory(
-                            view: WebView?,
-                            url: String?,
-                            isReload: Boolean
-                        ) {
-                            super.doUpdateVisitedHistory(view, url, isReload)
-                            Log.d(TAG, "WebView visited: $url reload=$isReload")
-                            if (view != null) {
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val target = request?.url ?: return false
+                                val scheme = target.scheme?.lowercase()
+                                if (scheme == "http" || scheme == "https") {
+                                    // If a "Log in" link would return to / after login, make it
+                                    // return to the current post instead.
+                                    if (view != null && maybeRewriteLoginUrl(view, target)) {
+                                        return true
+                                    }
+                                    Log.d(TAG, "WebView navigating: $target")
+                                    return false
+                                }
+                                // Some pages use intent:// links with a browser fallback URL. Load that
+                                // fallback in the built-in browser instead of handing off to another app.
+                                if (scheme == "intent") {
+                                    try {
+                                        val parsed = Intent.parseUri(target.toString(), Intent.URI_INTENT_SCHEME)
+                                        val fallback = parsed.getStringExtra("browser_fallback_url")
+                                        if (!fallback.isNullOrBlank() && view != null) {
+                                            Log.d(TAG, "Intent link fallback opened in browser: $fallback")
+                                            view.loadUrl(fallback)
+                                            return true
+                                        }
+                                    } catch (e: Exception) {
+                                        Log.w(TAG, "Could not parse intent url: $target", e)
+                                    }
+                                }
+                                // Never hand navigation over to the Instagram app (or other deep links).
+                                Log.d(TAG, "Blocked non-web navigation: $target")
+                                return true
+                            }
+
+                            override fun onPageStarted(
+                                view: WebView?,
+                                loadedUrl: String?,
+                                favicon: Bitmap?
+                            ) {
+                                super.onPageStarted(view, loadedUrl, favicon)
+                                Log.d(TAG, "WebView page started: $loadedUrl")
+                                if (!loadedUrl.isNullOrBlank()) {
+                                    if (view != null && maybeRewriteLoginUrl(view, Uri.parse(loadedUrl))) {
+                                        return
+                                    }
+                                    trackPageUrl(loadedUrl)
+                                }
+                                progress = maxOf(progress, 10)
+                                updateNavState(view)
+                            }
+
+                            override fun doUpdateVisitedHistory(
+                                view: WebView?,
+                                visitedUrl: String?,
+                                isReload: Boolean
+                            ) {
+                                super.doUpdateVisitedHistory(view, visitedUrl, isReload)
+                                Log.d(TAG, "WebView visited: $visitedUrl reload=$isReload")
+                                if (!visitedUrl.isNullOrBlank()) {
+                                    // Instagram can change to the login URL client-side, which
+                                    // bypasses shouldOverrideUrlLoading; rewrite it here too.
+                                    if (view != null && maybeRewriteLoginUrl(view, Uri.parse(visitedUrl))) {
+                                        return
+                                    }
+                                    trackPageUrl(visitedUrl)
+                                }
+                                updateNavState(view)
+                                if (view != null) {
+                                    scope.launch {
+                                        delay(1_500)
+                                        extractImages(view)
+                                    }
+                                }
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                super.onReceivedError(view, request, error)
+                                Log.e(
+                                    TAG,
+                                    "WebView error on ${request?.url}: " +
+                                        "${error?.errorCode} ${error?.description}"
+                                )
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?
+                            ) {
+                                super.onReceivedHttpError(view, request, errorResponse)
+                                Log.e(
+                                    TAG,
+                                    "WebView HTTP ${errorResponse?.statusCode} on ${request?.url}"
+                                )
+                            }
+
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val requestUrl = request?.url?.toString()
+                                if (requestUrl != null && isLikelyImageUrl(requestUrl)) {
+                                    val normalized = normalizeImageUrl(requestUrl)
+                                    if (normalized != null && interceptedUrls.add(normalized)) {
+                                        Log.d(TAG, "Intercepted image candidate: $normalized")
+                                    }
+                                } else if (requestUrl != null && (
+                                        requestUrl.contains("scontent", ignoreCase = true) ||
+                                            requestUrl.contains("cdninstagram", ignoreCase = true) ||
+                                            requestUrl.contains("fbcdn.net", ignoreCase = true)
+                                        )
+                                ) {
+                                    Log.v(TAG, "Skipped filtered Instagram asset: $requestUrl")
+                                }
+                                // Return null so the WebView loads the resource normally.
+                                return null
+                            }
+
+                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                super.onPageFinished(view, loadedUrl)
+                                Log.d(TAG, "WebView onPageFinished: url=$loadedUrl title=${view?.title}")
+                                runCatching { CookieManager.getInstance().flush() }
+                                if (view == null) return
+                                progress = 100
+                                if (!loadedUrl.isNullOrBlank()) {
+                                    trackPageUrl(loadedUrl)
+                                }
+                                updateNavState(view)
+                                // Run once immediately, then again after JS/lazy images settle.
+                                extractImages(view)
+                                logPageDiagnostics(view, "pageFinished")
+                                if (isLoginOrChallenge(loadedUrl ?: view.url)) {
+                                    // React-rendered login/challenge pages stay blank for a
+                                    // moment after onPageFinished; keep a loader until visible.
+                                    if (pageLoaderText == null) {
+                                        pageLoaderText = "Loading login page…"
+                                    }
+                                    checkLoginContent(view, 0)
+                                }
                                 scope.launch {
                                     delay(1_500)
                                     extractImages(view)
-                                }
-                            }
-                        }
-
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: WebResourceError?
-                        ) {
-                            super.onReceivedError(view, request, error)
-                            Log.e(
-                                TAG,
-                                "WebView error on ${request?.url}: " +
-                                    "${error?.errorCode} ${error?.description}"
-                            )
-                        }
-
-                        override fun shouldInterceptRequest(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): WebResourceResponse? {
-                            val requestUrl = request?.url?.toString()
-                            if (requestUrl != null && isLikelyImageUrl(requestUrl)) {
-                                val normalized = normalizeImageUrl(requestUrl)
-                                if (normalized != null && interceptedUrls.add(normalized)) {
-                                    Log.d(TAG, "Intercepted image candidate: $normalized")
-                                }
-                            } else if (requestUrl != null && (
-                                    requestUrl.contains("scontent", ignoreCase = true) ||
-                                        requestUrl.contains("cdninstagram", ignoreCase = true) ||
-                                        requestUrl.contains("fbcdn.net", ignoreCase = true)
-                                    )
-                            ) {
-                                Log.v(TAG, "Skipped filtered Instagram asset: $requestUrl")
-                            }
-                            // Return null so the WebView loads the resource normally.
-                            return null
-                        }
-
-                        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                            super.onPageFinished(view, loadedUrl)
-                            Log.d(TAG, "WebView onPageFinished: url=$loadedUrl title=${view?.title}")
-                            if (view == null) return
-                            // Run once immediately, then again after JS/lazy images settle.
-                            extractImages(view)
-                            scope.launch {
-                                delay(1_500)
-                                extractImages(view)
-                                delay(2_500)
-                                extractImages(view)
-                                // Interception is only a fallback for non-Instagram pages where
-                                // DOM extraction found nothing. For Instagram the article-scoped
-                                // DOM scan is authoritative, so side-loaded ads/thumbnails stay out.
-                                if (!domImagesFound.get() && interceptedUrls.isNotEmpty()) {
-                                    val fallback = interceptedUrls.filterNot { imageUrl ->
-                                        val host = Uri.parse(imageUrl).host?.lowercase().orEmpty()
-                                        isInstagramMediaHost(host)
-                                    }
-                                    if (fallback.isNotEmpty()) {
-                                        Log.d(TAG, "DOM scan empty; publishing ${fallback.size} intercepted non-Instagram image(s)")
-                                        publishImages(fallback)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    loadUrl(url)
-                    Log.d(TAG, "WebView loadUrl: $url")
-                }
-            },
-            update = { view ->
-                // Only load again if the requested page URL actually changed.
-                if (view.tag != url) {
-                    view.tag = url
-                    view.loadUrl(url)
-                }
-            }
-        )
-
-        Card(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(12.dp),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (images.isEmpty()) {
-                            "Looking for images…"
-                        } else {
-                            "${images.size} image(s) found"
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { webViewHolder[0]?.let { extractImages(it) } }
-                    ) {
-                        Text("Scan")
-                    }
-                    TextButton(
-                        onClick = { openInChrome(context, webViewHolder[0]?.url ?: url) }
-                    ) {
-                        Text("Chrome")
-                    }
-                    TextButton(
-                        onClick = { expanded = !expanded },
-                        enabled = images.isNotEmpty()
-                    ) {
-                        Text(if (expanded) "Hide" else "Show")
-                    }
-                }
-
-                if (status.isNotBlank()) {
-                    Text(
-                        text = status,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                }
-
-                if (expanded && images.isNotEmpty()) {
-                    val selectedList = images.filter { it in selected.value }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { requestDownloads(selectedList) },
-                            enabled = selectedList.isNotEmpty()
-                        ) {
-                            Text("Download selected (${selectedList.size})")
-                        }
-                        TextButton(
-                            onClick = {
-                                selected.value = if (selectedList.size == images.size) {
-                                    emptySet()
-                                } else {
-                                    images.toSet()
-                                }
-                            }
-                        ) {
-                            Text(if (selectedList.size == images.size) "Select none" else "Select all")
-                        }
-                    }
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 220.dp)
-                    ) {
-                        items(images, key = { it }) { imageUrl ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = imageUrl in selected.value,
-                                    onCheckedChange = { checked ->
-                                        selected.value = if (checked) {
-                                            selected.value + imageUrl
-                                        } else {
-                                            selected.value - imageUrl
+                                    delay(2_500)
+                                    extractImages(view)
+                                    // Interception is only a fallback for non-Instagram pages where
+                                    // DOM extraction found nothing. For Instagram the article-scoped
+                                    // DOM scan is authoritative, so side-loaded ads/thumbnails stay out.
+                                    if (!domImagesFound.get() && interceptedUrls.isNotEmpty()) {
+                                        val fallback = interceptedUrls.filterNot { imageUrl ->
+                                            val host = Uri.parse(imageUrl).host?.lowercase().orEmpty()
+                                            isInstagramMediaHost(host)
+                                        }
+                                        if (fallback.isNotEmpty()) {
+                                            Log.d(TAG, "DOM scan empty; publishing ${fallback.size} intercepted non-Instagram image(s)")
+                                            publishImages(fallback)
                                         }
                                     }
-                                )
-                                Text(
-                                    text = imageUrl,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                }
+                            }
+                        }
+
+                        loadUrl(url)
+                        Log.d(TAG, "InAppBrowser loadUrl: $url")
+                    }
+                },
+                update = { view ->
+                    // Only load again if the requested page URL actually changed.
+                    if (view.tag != url) {
+                        view.tag = url
+                        view.loadUrl(url)
+                    }
+                }
+            )
+
+            val loaderText = pageLoaderText
+            if (loaderText != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = loaderText,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Image picker / download panel (separate from the page, not an overlay).
+        if (showImagesPanel) {
+            Surface(tonalElevation = 3.dp) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (images.isEmpty()) {
+                                "No images found yet"
+                            } else {
+                                "${images.size} image(s) found"
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { webViewHolder[0]?.let { extractImages(it) } }
+                        ) {
+                            Text("Scan")
+                        }
+                        TextButton(onClick = { showImagesPanel = false }) {
+                            Text("Hide")
+                        }
+                    }
+
+                    if (status.isNotBlank()) {
+                        Text(
+                            text = status,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
+
+                    if (images.isEmpty()) {
+                        Text(
+                            text = "Log in or open a post, then tap Scan. " +
+                                "Thumbnails, ads and profile pictures are filtered out."
+                        )
+                    } else {
+                        val selectedList = images.filter { it in selected.value }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { requestDownloads(selectedList) },
+                                enabled = selectedList.isNotEmpty()
+                            ) {
+                                Text("Download selected (${selectedList.size})")
+                            }
+                            TextButton(
+                                onClick = {
+                                    selected.value = if (selectedList.size == images.size) {
+                                        emptySet()
+                                    } else {
+                                        images.toSet()
+                                    }
+                                }
+                            ) {
+                                Text(if (selectedList.size == images.size) "Select none" else "Select all")
+                            }
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                        ) {
+                            items(images, key = { it }) { imageUrl ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = imageUrl in selected.value,
+                                        onCheckedChange = { checked ->
+                                            selected.value = if (checked) {
+                                                selected.value + imageUrl
+                                            } else {
+                                                selected.value - imageUrl
+                                            }
+                                        }
+                                    )
+                                    Text(
+                                        text = imageUrl,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
-                } else {
-                    Button(
-                        onClick = { requestDownloads(images.toList()) },
-                        enabled = images.isNotEmpty()
-                    ) {
-                        Text("Download all (${images.size})")
-                    }
+                }
+            }
+        }
+
+        // Dedicated browser toolbar.
+        Surface(tonalElevation = 4.dp) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = { webViewHolder[0]?.let { if (it.canGoBack()) it.goBack() } },
+                    enabled = canGoBack
+                ) {
+                    Text("Back")
+                }
+                TextButton(
+                    onClick = { webViewHolder[0]?.let { if (it.canGoForward()) it.goForward() } },
+                    enabled = canGoForward
+                ) {
+                    Text("Forward")
+                }
+                TextButton(
+                    onClick = { webViewHolder[0]?.reload() }
+                ) {
+                    Text("Reload")
+                }
+                TextButton(
+                    onClick = { showImagesPanel = !showImagesPanel }
+                ) {
+                    Text(if (images.isEmpty()) "Images" else "Images (${images.size})")
                 }
             }
         }
@@ -1023,7 +1502,7 @@ fun SimpleWebView(url: String) {
 }
 
 @Composable
-fun DownloadScreen(initialUrl: String) {
+fun DownloadScreen(initialUrl: String, onExit: () -> Unit = {}) {
     val context = LocalContext.current
     var url by remember { mutableStateOf(initialUrl) }
     var status by remember { mutableStateOf("") }
@@ -1055,6 +1534,9 @@ fun DownloadScreen(initialUrl: String) {
         }
         if (status.isNotBlank()) {
             Text(text = status, modifier = Modifier.padding(top = 8.dp))
+        }
+        TextButton(onClick = onExit) {
+            Text("Back")
         }
     }
 }
