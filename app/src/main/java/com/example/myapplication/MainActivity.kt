@@ -3,6 +3,7 @@ package com.example.myapplication
 import android.Manifest
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -10,14 +11,18 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Message
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
 import android.util.LruCache
 import android.view.ViewGroup
+import android.widget.Toast
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -41,6 +46,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -49,9 +55,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.example.myapplication.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -91,6 +102,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -108,7 +121,7 @@ class MainActivity : ComponentActivity() {
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
-        incomingUrl = extractSharedUrl(intent)
+        handleIncomingIntent(intent)
 
         enableEdgeToEdge()
         setContent {
@@ -128,7 +141,151 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        incomingUrl = extractSharedUrl(intent)
+        handleIncomingIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val type = intent.type.orEmpty().lowercase()
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND_MULTIPLE -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }.orEmpty()
+            }
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                listOfNotNull(uri)
+            }
+            else -> emptyList()
+        }
+        val isMediaShare = uris.isNotEmpty() && (
+            type.startsWith("image/") ||
+                type.startsWith("video/") ||
+                uris.any {
+                    val mime = runCatching { contentResolver.getType(it) }.getOrNull().orEmpty()
+                    mime.startsWith("image/") || mime.startsWith("video/")
+                }
+            )
+        if (isMediaShare) {
+            // A social app shared actual media files/URIs: save them directly.
+            incomingUrl = ""
+            saveSharedMedia(uris, type)
+        } else {
+            incomingUrl = extractSharedUrl(intent)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveSharedMedia(uris: List<Uri>, fallbackMime: String) {
+        lifecycleScope.launch {
+            var saved = 0
+            var lastFolder = ""
+            withContext(Dispatchers.IO) {
+                uris.forEachIndexed { index, uri ->
+                    val mime = runCatching { contentResolver.getType(uri) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: fallbackMime.ifBlank { "application/octet-stream" }
+                    val isVideo = mime.startsWith("video/")
+                    val ext = extensionForMime(mime)
+                    val folder = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                    val name = sharedDisplayName(uri, index, ext)
+                    val ok = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val collection = if (isVideo) {
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            } else {
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                            }
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
+                            val itemUri = contentResolver.insert(collection, values)
+                                ?: error("MediaStore insert failed")
+                            contentResolver.openOutputStream(itemUri)?.use { out ->
+                                contentResolver.openInputStream(uri)?.use { input ->
+                                    input.copyTo(out)
+                                } ?: error("Cannot open shared input")
+                            } ?: error("Cannot open MediaStore output")
+                            values.clear()
+                            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            contentResolver.update(itemUri, values, null, null)
+                        } else {
+                            val dir = Environment.getExternalStoragePublicDirectory(folder)
+                            if (!dir.exists()) dir.mkdirs()
+                            val file = File(dir, name)
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(file).use { out -> input.copyTo(out) }
+                            } ?: error("Cannot open shared input")
+                            MediaScannerConnection.scanFile(
+                                this@MainActivity,
+                                arrayOf(file.absolutePath),
+                                arrayOf(mime),
+                                null
+                            )
+                        }
+                        true
+                    }.getOrElse { e ->
+                        Log.e(TAG, "Failed to save shared media $uri", e)
+                        false
+                    }
+                    if (ok) {
+                        saved++
+                        lastFolder = folder
+                    }
+                }
+            }
+            val message = if (saved > 0) {
+                "Saved $saved file(s) to $lastFolder"
+            } else {
+                "Could not save shared media"
+            }
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun sharedDisplayName(uri: Uri, index: Int, ext: String): String {
+        val queried = runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        val safe = queried
+            ?.takeIf { it.isNotBlank() }
+            ?.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        if (!safe.isNullOrBlank()) {
+            return if (safe.contains('.')) safe else "$safe.$ext"
+        }
+        return "shared_${System.currentTimeMillis()}_$index.$ext"
+    }
+
+    private fun extensionForMime(mime: String): String = when (mime.lowercase()) {
+        "image/jpeg" -> "jpg"
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/heic" -> "heic"
+        "video/mp4" -> "mp4"
+        "video/webm" -> "webm"
+        "video/quicktime" -> "mov"
+        else -> if (mime.startsWith("video/")) "mp4" else "jpg"
     }
 }
 
@@ -419,8 +576,8 @@ fun StartScreen(onOpen: (String) -> Unit) {
             style = MaterialTheme.typography.headlineMedium
         )
         Text(
-            text = "Paste a link from Instagram, TikTok, Facebook or any website. " +
-                "The built-in browser lets you log in and pick the images to save.",
+            text = "Paste a link from Instagram, TikTok, X, Facebook, Reddit, Pinterest or any website. " +
+                "The built-in browser lets you log in and pick images/videos to save.",
             modifier = Modifier.padding(top = 8.dp, bottom = 20.dp)
         )
         TextField(
@@ -429,7 +586,7 @@ fun StartScreen(onOpen: (String) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
-            placeholder = { Text("https://www.instagram.com/p/...") }
+            placeholder = { Text("https://...") }
         )
         Row(
             modifier = Modifier
@@ -476,12 +633,41 @@ fun CheckingScreen() {
 private const val MIN_IMAGE_SIDE = 400
 private val SMALL_IMAGE_SIZE_REGEX = Regex("(?:^|[^a-z0-9])s(\\d{2,4})x(\\d{2,4})(?:[^0-9]|$)")
 
+private val IMAGE_EXTENSIONS = listOf(
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".bmp", ".avif"
+)
+private val IMAGE_QUERY_HINTS = listOf(
+    "format=jpg", "format=jpeg", "format=png", "format=webp", "format=gif", "format=avif",
+    "fm=jpg", "fm=jpeg", "fm=png", "fm=webp", "name=orig", "name=large"
+)
+private val VIDEO_EXTENSIONS = listOf(".mp4", ".m4v", ".webm", ".mov", ".mkv")
+private val STREAM_EXTENSIONS = listOf(".m3u8", ".mpd")
+private val NON_MEDIA_EXTENSIONS = listOf(
+    ".js", ".css", ".json", ".html", ".htm", ".xml", ".svg",
+    ".woff", ".woff2", ".ttf", ".ico", ".pdf", ".zip", ".txt"
+)
+
 private fun isInstagramMediaHost(host: String): Boolean {
     val h = host.lowercase()
     if (h.startsWith("static.")) return false
     return h.startsWith("scontent") ||
         h.endsWith(".cdninstagram.com") ||
         (h.startsWith("instagram.") && h.contains(".fbcdn.net"))
+}
+
+private fun isInstagramRelatedHost(host: String): Boolean {
+    val h = host.lowercase()
+    return h.contains("fbcdn.net") ||
+        h.endsWith(".cdninstagram.com") ||
+        h.startsWith("scontent") ||
+        h.startsWith("instagram.")
+}
+
+private fun isStaticAssetHost(host: String): Boolean {
+    val h = host.lowercase()
+    return h.startsWith("static.cdninstagram.com") ||
+        h.startsWith("static.cdnfacebook") ||
+        h == "static.xx.fbcdn.net"
 }
 
 /**
@@ -499,50 +685,55 @@ private fun isExcludedInstagramMedia(url: String): Boolean {
     }
 }
 
+private fun isClearlyNonMediaPath(path: String): Boolean {
+    return NON_MEDIA_EXTENSIONS.any { path.endsWith(it) } ||
+        path.contains("rsrc.php") ||
+        path.contains("favicon") ||
+        path.contains("/sprite") ||
+        path.contains("emoji")
+}
+
+private fun hasImagePathOrHint(path: String, query: String): Boolean {
+    if (IMAGE_EXTENSIONS.any { path.endsWith(it) }) return true
+    return IMAGE_QUERY_HINTS.any { query.contains(it) }
+}
+
+private fun hasVideoExtension(path: String): Boolean = VIDEO_EXTENSIONS.any { path.endsWith(it) }
+
+fun isStreamUrl(url: String): Boolean {
+    val path = Uri.parse(url).path?.lowercase().orEmpty()
+    return STREAM_EXTENSIONS.any { path.endsWith(it) }
+}
+
 /**
- * URL filter used by shouldInterceptRequest. Instagram post media is served from
- * scontent / instagram.*.fbcdn.net hosts, often without a file extension but with query
- * parameters; static.cdninstagram.com (logos, sprites, icons) is excluded.
+ * Generic image URL check used by intercept/fallback logic. Any site's image URLs are
+ * accepted when their path extension or query hints (e.g. X/Twitter ?format=jpg) indicate
+ * an image. Instagram-specific size/profile filtering only runs for Instagram hosts.
  */
 fun isLikelyImageUrl(url: String): Boolean {
     val uri = Uri.parse(url)
     val host = uri.host?.lowercase().orEmpty()
     val path = uri.path?.lowercase().orEmpty()
+    val query = uri.encodedQuery?.lowercase().orEmpty()
+    if (host.isBlank()) return false
 
-    if (host.startsWith("static.")) return false
-    if (
-        path.endsWith(".svg") ||
-        path.endsWith(".mp4") ||
-        path.endsWith(".mov") ||
-        path.endsWith(".m4v") ||
-        path.endsWith(".webm") ||
-        path.endsWith(".m3u8") ||
-        path.endsWith(".js") ||
-        path.endsWith(".css") ||
-        path.contains("rsrc.php")
-    ) {
-        return false
-    }
+    if (isStaticAssetHost(host)) return false
+    if (isClearlyNonMediaPath(path)) return false
+    if (hasVideoExtension(path) || STREAM_EXTENSIONS.any { path.endsWith(it) }) return false
 
-    val instagramCdnHost = host.contains("fbcdn.net") ||
-        host.endsWith(".cdninstagram.com") ||
-        host.startsWith("scontent") ||
-        host.startsWith("instagram.")
-    if (instagramCdnHost) {
+    if (isInstagramRelatedHost(host)) {
         return isInstagramMediaHost(host) && !isExcludedInstagramMedia(url)
     }
-
-    return path.endsWith(".jpg") ||
-        path.endsWith(".jpeg") ||
-        path.endsWith(".png") ||
-        path.endsWith(".webp") ||
-        path.endsWith(".gif") ||
-        path.endsWith(".heic") ||
-        path.endsWith(".bmp")
+    return hasImagePathOrHint(path, query)
 }
 
 fun normalizeImageUrl(raw: String?): String? {
-    val value = raw?.trim()?.replace("\\/", "/") ?: return null
+    val value = raw
+        ?.trim()
+        ?.replace("\\/", "/")
+        ?.replace("\\u0026", "&")
+        ?.replace("&amp;", "&")
+        ?: return null
     if (value.isEmpty()) return null
     if (value.startsWith("data:", ignoreCase = true) || value.startsWith("blob:", ignoreCase = true)) {
         return null
@@ -558,38 +749,40 @@ fun normalizeImageUrl(raw: String?): String? {
     val parsed = Uri.parse(withScheme)
     val host = parsed.host?.lowercase().orEmpty()
     val path = parsed.path?.lowercase().orEmpty()
-    if (
-        host.startsWith("static.") ||
-        path.endsWith(".svg") ||
-        path.endsWith(".mp4") ||
-        path.endsWith(".webm") ||
-        path.endsWith(".m3u8") ||
-        path.contains("rsrc.php") ||
-        path.contains("/favicon")
-    ) {
-        return null
-    }
+    if (host.isBlank()) return null
+    if (isStaticAssetHost(host)) return null
+    if (isClearlyNonMediaPath(path)) return null
+    if (hasVideoExtension(path) || STREAM_EXTENSIONS.any { path.endsWith(it) }) return null
 
-    val instagramCdnHost = host.contains("fbcdn.net") ||
-        host.endsWith(".cdninstagram.com") ||
-        host.startsWith("scontent") ||
-        host.startsWith("instagram.")
-    if (instagramCdnHost) {
+    if (isInstagramRelatedHost(host)) {
         if (!isInstagramMediaHost(host)) return null
         if (isExcludedInstagramMedia(withScheme)) return null
     }
+    // DOM/JS candidates are pre-validated (img/picture/meta/JSON); allow extensionless
+    // CDN URLs because many sites serve images via query parameters only.
     return withScheme
 }
 
 fun isLikelyVideoUrl(url: String): Boolean {
-    val path = Uri.parse(url).path?.lowercase().orEmpty()
-    return path.endsWith(".mp4") ||
-        path.endsWith(".m4v") ||
-        path.endsWith(".webm") ||
-        path.endsWith(".mov")
+    val uri = Uri.parse(url)
+    val host = uri.host?.lowercase().orEmpty()
+    val path = uri.path?.lowercase().orEmpty()
+    val query = uri.encodedQuery?.lowercase().orEmpty()
+    if (isClearlyNonMediaPath(path)) return false
+    if (hasVideoExtension(path)) return true
+    if (host.contains("tiktokcdn") ||
+        host.contains("tiktokv") ||
+        host.contains("byteoversea") ||
+        host.contains("muscdn") ||
+        path.contains("/video/tos/")
+    ) {
+        return true
+    }
+    if (host.contains("googlevideo.com") && path.contains("/videoplayback")) return true
+    return query.contains("mime=video") || query.contains("format=mp4")
 }
 
-fun normalizeVideoUrl(raw: String?): String? {
+fun normalizeVideoUrl(raw: String?, allowExtensionless: Boolean = false): String? {
     val value = raw
         ?.trim()
         ?.replace("\\/", "/")
@@ -608,24 +801,37 @@ fun normalizeVideoUrl(raw: String?): String? {
         value.startsWith("//") -> "https:$value"
         else -> return null
     }
-    return if (isLikelyVideoUrl(withScheme)) withScheme else null
+    val path = Uri.parse(withScheme).path?.lowercase().orEmpty()
+    if (isStreamUrl(withScheme)) {
+        return if (allowExtensionless) withScheme else null
+    }
+    if (isLikelyVideoUrl(withScheme)) return withScheme
+    if (!allowExtensionless) return null
+    if (IMAGE_EXTENSIONS.any { path.endsWith(it) } || isClearlyNonMediaPath(path)) return null
+    return withScheme
 }
 
-fun buildImageFileName(imageUrl: String, index: Int): String {
-    val path = Uri.parse(imageUrl).path ?: ""
+fun buildImageFileName(imageUrl: String, index: Int, isVideo: Boolean = isLikelyVideoUrl(imageUrl)): String {
+    val uri = Uri.parse(imageUrl)
+    val path = uri.path ?: ""
     val raw = path.substringAfterLast('/', "")
+    val queryFormat = uri.getQueryParameter("format")
+        ?.lowercase()
+        ?.substringBefore('/')
+        ?: uri.getQueryParameter("fm")?.lowercase()?.substringBefore('/')
+    val allowed = setOf(
+        "jpg", "jpeg", "png", "webp", "gif", "heic", "bmp", "avif",
+        "mp4", "m4v", "webm", "mov", "mkv"
+    )
     val extension = raw.substringAfterLast('.', "").lowercase()
-        .takeIf {
-            it in setOf(
-                "jpg", "jpeg", "png", "webp", "gif", "heic", "bmp",
-                "mp4", "m4v", "webm", "mov"
-            )
-        } ?: if (isLikelyVideoUrl(imageUrl)) "mp4" else "jpg"
+        .takeIf { it in allowed }
+        ?: queryFormat?.takeIf { it in allowed }
+        ?: if (isVideo) "mp4" else "jpg"
     val base = raw.substringBeforeLast('.', "").takeIf { it.isNotBlank() }
-        ?: if (isLikelyVideoUrl(imageUrl)) "video" else "image"
+        ?: if (isVideo) "video" else "image"
     val safeBase = base.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
         .take(40)
-        .ifBlank { if (isLikelyVideoUrl(imageUrl)) "video" else "image" }
+        .ifBlank { if (isVideo) "video" else "image" }
     return "${safeBase}_${System.currentTimeMillis()}_$index.$extension"
 }
 
@@ -634,11 +840,12 @@ fun enqueueImageDownload(
     imageUrl: String,
     pageUrl: String,
     userAgent: String,
-    index: Int
+    index: Int,
+    isVideoOverride: Boolean? = null
 ): Long {
     val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-    val fileName = buildImageFileName(imageUrl, index)
-    val isVideo = isLikelyVideoUrl(imageUrl)
+    val isVideo = isVideoOverride ?: isLikelyVideoUrl(imageUrl)
+    val fileName = buildImageFileName(imageUrl, index, isVideo)
     Log.d(
         TAG,
         "enqueueImageDownload: file=$fileName video=$isVideo imageUrl=$imageUrl referer=$pageUrl"
@@ -667,16 +874,21 @@ fun enqueueImageDownload(
     return dm.enqueue(request)
 }
 
+private data class PendingDownloadRequest(val urls: List<String>, val isVideo: Boolean)
+
 /**
  * Returns a function that downloads the given image/video URLs into Pictures/Movies,
  * requesting the legacy storage permission on Android 9 and below when needed.
  */
 @Composable
-fun rememberImageDownloader(pageUrl: String, onStatus: (String) -> Unit): (List<String>) -> Unit {
+fun rememberImageDownloader(
+    pageUrl: String,
+    onStatus: (String) -> Unit
+): (List<String>, Boolean) -> Unit {
     val context = LocalContext.current
     val userAgent = remember { chromeLikeUserAgent(context) }
     val trackedIds = remember { Collections.synchronizedMap(mutableMapOf<Long, Boolean>()) }
-    val pendingDownloads = remember { mutableStateOf<List<String>?>(null) }
+    val pendingDownloads = remember { mutableStateOf<PendingDownloadRequest?>(null) }
     val currentOnStatus by rememberUpdatedState(onStatus)
     val currentPageUrl by rememberUpdatedState(pageUrl)
 
@@ -714,30 +926,43 @@ fun rememberImageDownloader(pageUrl: String, onStatus: (String) -> Unit): (List<
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    fun startDownloads(urls: List<String>) {
+    fun startDownloads(urls: List<String>, isVideoGroup: Boolean) {
         if (urls.isEmpty()) {
             Log.d(TAG, "startDownloads: no urls")
             return
         }
-        Log.i(TAG, "startDownloads: ${urls.size} url(s), pageUrl=$currentPageUrl")
+        Log.i(TAG, "startDownloads: ${urls.size} url(s), videoGroup=$isVideoGroup, pageUrl=$currentPageUrl")
         var started = 0
-        urls.forEachIndexed { index, imageUrl ->
+        var skippedStreams = 0
+        urls.forEachIndexed { index, mediaUrl ->
+            if (isStreamUrl(mediaUrl)) {
+                skippedStreams++
+                Log.d(TAG, "Skipping stream URL (not directly downloadable): $mediaUrl")
+                return@forEachIndexed
+            }
             try {
-                val isVideo = isLikelyVideoUrl(imageUrl)
+                val isVideo = isVideoGroup || isLikelyVideoUrl(mediaUrl)
                 val id = enqueueImageDownload(
                     context = context,
-                    imageUrl = imageUrl,
+                    imageUrl = mediaUrl,
                     pageUrl = currentPageUrl,
                     userAgent = userAgent,
-                    index = index
+                    index = index,
+                    isVideoOverride = isVideo
                 )
                 trackedIds[id] = isVideo
                 started++
             } catch (e: Exception) {
-                Log.e(TAG, "Could not enqueue $imageUrl", e)
+                Log.e(TAG, "Could not enqueue $mediaUrl", e)
             }
         }
-        currentOnStatus(if (started > 0) "Started $started download(s)" else "Could not start download")
+        currentOnStatus(
+            when {
+                started > 0 -> "Started $started download(s)"
+                skippedStreams > 0 -> "HLS/DASH streams cannot be downloaded directly"
+                else -> "Could not start download"
+            }
+        )
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -746,23 +971,23 @@ fun rememberImageDownloader(pageUrl: String, onStatus: (String) -> Unit): (List<
         val pending = pendingDownloads.value
         pendingDownloads.value = null
         if (granted && pending != null) {
-            startDownloads(pending)
+            startDownloads(pending.urls, pending.isVideo)
         } else if (!granted) {
             currentOnStatus("Storage permission is required to save media")
         }
     }
 
-    return { urls ->
+    return { urls, isVideo ->
         if (urls.isNotEmpty()) {
             val needsPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
                 ContextCompat.checkSelfPermission(
                     context, Manifest.permission.WRITE_EXTERNAL_STORAGE
                 ) != PackageManager.PERMISSION_GRANTED
             if (needsPermission) {
-                pendingDownloads.value = urls
+                pendingDownloads.value = PendingDownloadRequest(urls, isVideo)
                 permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             } else {
-                startDownloads(urls)
+                startDownloads(urls, isVideo)
             }
         }
     }
@@ -848,23 +1073,47 @@ private fun loadThumbnailBitmap(
 fun RemoteThumbnail(
     url: String,
     pageUrl: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useImageAspectRatio: Boolean = false
 ) {
     val context = LocalContext.current
     var bitmap by remember(url) { mutableStateOf(thumbnailCache.get(url)) }
     var attempted by remember(url) { mutableStateOf(thumbnailCache.get(url) != null) }
+    var aspectRatio by remember(url) {
+        val cached = thumbnailCache.get(url)
+        mutableStateOf(
+            if (cached != null && cached.height > 0) {
+                (cached.width.toFloat() / cached.height.toFloat()).coerceIn(0.6f, 1.6f)
+            } else {
+                1f
+            }
+        )
+    }
 
     LaunchedEffect(url) {
         if (!attempted) {
-            bitmap = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 loadThumbnailBitmap(context, url, pageUrl)
+            }
+            bitmap = loaded
+            if (loaded != null && loaded.height > 0) {
+                aspectRatio = (loaded.width.toFloat() / loaded.height.toFloat())
+                    .coerceIn(0.6f, 1.6f)
             }
             attempted = true
         }
     }
 
+    val boxModifier = if (useImageAspectRatio) {
+        modifier
+            .fillMaxWidth()
+            .aspectRatio(aspectRatio)
+    } else {
+        modifier
+    }
+
     Box(
-        modifier = modifier
+        modifier = boxModifier
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
@@ -887,6 +1136,56 @@ fun RemoteThumbnail(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+@Composable
+private fun ImageGridCard(
+    imageUrl: String,
+    pageUrl: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .clickable(onClick = onToggle)
+            .padding(4.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            RemoteThumbnail(
+                url = imageUrl,
+                pageUrl = pageUrl,
+                modifier = Modifier.fillMaxWidth(),
+                useImageAspectRatio = true
+            )
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp),
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+            ) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = { onToggle() },
+                    modifier = Modifier.size(36.dp),
+                    colors = CheckboxDefaults.colors(
+                        uncheckedColor = Color.Transparent, // border when unchecked
+                        disabledUncheckedColor = Color.Transparent, // border when disabled & unchecked
+                    )
+                )
+            }
+        }
+//        Text(
+//            text = mediaFileName(imageUrl),
+//            maxLines = 1,
+//            overflow = TextOverflow.Ellipsis,
+//            style = MaterialTheme.typography.labelSmall,
+//            modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+//        )
     }
 }
 
@@ -915,15 +1214,52 @@ private const val PAGE_DIAGNOSTICS_JS = """
 
 private const val IMAGE_EXTRACTION_JS = """
 (function() {
-  // Reel/IGTV links are video posts; their only image is the video poster.
-  if (/^\/(reel|reels|tv)\//i.test(location.pathname)) {
+  const host = location.hostname.toLowerCase();
+  const isInstagram = host === 'instagram.com' || host.endsWith('.instagram.com');
+  if (isInstagram && /^\/(reel|reels|tv)\//.test(location.pathname)) {
     return JSON.stringify([]);
   }
   const out = [];
-  const add = (u) => {
-    if (!u || typeof u !== 'string') return;
-    u = u.trim();
+  const seen = {};
+  const imageExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.bmp', '.avif'];
+  const badExact = ['.svg', '.js', '.css', '.json', '.html', '.htm', '.xml', '.woff', '.woff2', '.ttf', '.ico', '.pdf',
+    '.mp4', '.m4v', '.webm', '.mov', '.mkv', '.m3u8', '.mpd'];
+  const queryHints = ['format=jpg', 'format=jpeg', 'format=png', 'format=webp', 'format=gif', 'format=avif',
+    'fm=jpg', 'fm=jpeg', 'fm=png', 'fm=webp', 'name=orig', 'name=large'];
+
+  const decodeUrl = (u) => {
+    if (!u || typeof u !== 'string') return '';
+    u = u.trim().replace(/&amp;/g, '&');
+    u = u.split('\\/').join('/').replace(/\\u0026/gi, '&');
+    if (u.startsWith('//')) u = 'https:' + u;
+    return u;
+  };
+  const looksLikeImageUrl = (u) => {
+    const clean = u.split('#')[0].split('?')[0].toLowerCase();
+    if (imageExts.some((ext) => clean.endsWith(ext))) return true;
+    const query = (u.split('?')[1] || '').toLowerCase();
+    return queryHints.some((hint) => query.indexOf(hint) !== -1);
+  };
+  const isBadUrl = (u) => {
+    const lower = u.toLowerCase();
+    const clean = lower.split('#')[0].split('?')[0];
+    if (badExact.some((ext) => clean.endsWith(ext))) return true;
+    if (lower.indexOf('rsrc.php') !== -1 || lower.indexOf('favicon') !== -1 ||
+        lower.indexOf('/sprite') !== -1 || lower.indexOf('emoji') !== -1 ||
+        lower.indexOf('profile_pic') !== -1 || lower.indexOf('profilepic') !== -1 ||
+        lower.indexOf('avatar') !== -1) {
+      return true;
+    }
+    return false;
+  };
+  const addImage = (u) => {
+    u = decodeUrl(String(u || ''));
     if (!u || u.startsWith('data:') || u.startsWith('blob:')) return;
+    if (!/^https?:\/\//i.test(u)) return;
+    if (isBadUrl(u)) return;
+    const key = u.split('#')[0].split('?')[0];
+    if (seen[key]) return;
+    seen[key] = true;
     out.push(u);
   };
   const pickFromSrcset = (srcset) => {
@@ -955,7 +1291,6 @@ private const val IMAGE_EXTRACTION_JS = """
     try {
       const path = new URL(link.getAttribute('href'), location.href).pathname.toLowerCase();
       if (/^\/(p|reel|reels|tv|explore|stories)\//.test(path)) return false;
-      // Single-segment paths such as /username/ are profile links.
       return path.split('/').filter(Boolean).length === 1;
     } catch (e) {
       return false;
@@ -976,66 +1311,172 @@ private const val IMAGE_EXTRACTION_JS = """
       });
       if (area > bestArea) { bestArea = area; bestRoot = root; }
     });
+    if (!isInstagram && bestArea < 40000) return document;
     return bestRoot;
   };
-  // Only look inside the post's own container, not the whole page (suggestions, ads, sidebar).
   const root = selectRoot();
-  const MIN_WIDTH = 360;
-  const MIN_HEIGHT = 200;
+  const minW = isInstagram ? 360 : 120;
+  const minH = isInstagram ? 200 : 120;
+
   root.querySelectorAll('img').forEach((img) => {
-    if (img.closest('header, nav, aside, footer')) return;
-    if (isProfileThumbnail(img)) return;
+    if (img.closest('header, nav, footer')) return;
+    if (isInstagram && (img.closest('aside') || isProfileThumbnail(img))) return;
     const w = img.naturalWidth || img.width || 0;
     const h = img.naturalHeight || img.height || 0;
-    if (w < MIN_WIDTH || h < MIN_HEIGHT) return;
-    const best = pickFromSrcset(img.getAttribute('srcset'));
-    if (best) add(best);
-    else add(img.currentSrc || img.src);
+    if (w > 0 && h > 0 && (w < minW || h < minH)) return;
+    const srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset');
+    const best = pickFromSrcset(srcset);
+    if (best) {
+      addImage(best);
+    } else {
+      addImage(img.currentSrc || img.src || img.getAttribute('data-src') ||
+        img.getAttribute('data-original') || img.getAttribute('data-lazy-src'));
+    }
   });
-  root.querySelectorAll('source[srcset]').forEach((s) => {
-    const best = pickFromSrcset(s.getAttribute('srcset'));
-    if (best) add(best);
+  root.querySelectorAll('source[srcset], source[data-srcset]').forEach((source) => {
+    const best = pickFromSrcset(source.getAttribute('srcset') || source.getAttribute('data-srcset'));
+    if (best) addImage(best);
   });
-  const hasVideo = root.querySelectorAll('video').length > 0;
-  const isInstagramPage = /(^|\.)instagram\.com$/i.test(location.hostname);
-  // Instagram's og:image on reels/video posts is just the video poster; image posts
-  // already expose their real <img> elements inside the post container.
-  if (!hasVideo && !isInstagramPage) {
-    document.querySelectorAll('meta[property="og:image"], meta[name="twitter:image"]').forEach((m) => {
-      if (m.content) add(m.content);
-    });
-  }
-  root.querySelectorAll('a[href]').forEach((a) => {
-    if (a.closest('header, nav, aside, footer')) return;
+  root.querySelectorAll('video[poster]').forEach((video) => {
+    if (!isInstagram && video.poster) addImage(video.poster);
+  });
+
+  // Inline/background-image URLs (limited to avoid heavy scans on huge pages).
+  let bgChecked = 0;
+  root.querySelectorAll('[style*="background"], figure, [role="img"]').forEach((el) => {
+    if (bgChecked >= 500) return;
+    bgChecked++;
     try {
-      const u = new URL(a.getAttribute('href'), location.href);
-      const path = u.pathname.toLowerCase();
-      if (['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic'].some((ext) => path.endsWith(ext))) {
-        add(u.href);
+      const bg = getComputedStyle(el).backgroundImage;
+      if (!bg || bg === 'none') return;
+      const re = /url\(["']?(.*?)["']?\)/g;
+      let m;
+      while ((m = re.exec(bg)) !== null) {
+        const u = m[1];
+        if (u && !u.startsWith('data:')) addImage(u);
       }
     } catch (e) {}
   });
+
+  const hasVideo = root.querySelectorAll('video').length > 0;
+  if (!isInstagram && !hasVideo) {
+    document.querySelectorAll('meta[property="og:image"], meta[name="twitter:image"], meta[itemprop="image"], link[rel="image_src"]').forEach((m) => {
+      const content = m.content || m.href;
+      if (content) addImage(content);
+    });
+  }
+
+  root.querySelectorAll('a[href]').forEach((a) => {
+    if (a.closest('header, nav, footer')) return;
+    try {
+      const u = new URL(a.getAttribute('href'), location.href).href;
+      if (looksLikeImageUrl(u)) addImage(u);
+    } catch (e) {}
+  });
+
+  // JSON-LD structured data.
+  document.querySelectorAll('script[type="application/ld+json"]').forEach((script) => {
+    try {
+      const data = JSON.parse(script.textContent || 'null');
+      const walk = (node) => {
+        if (!node) return;
+        if (typeof node === 'string') {
+          if (looksLikeImageUrl(node)) addImage(node);
+          return;
+        }
+        if (Array.isArray(node)) {
+          node.forEach(walk);
+          return;
+        }
+        if (typeof node === 'object') {
+          Object.keys(node).forEach((key) => {
+            const val = node[key];
+            if (typeof val === 'string') {
+              if (looksLikeImageUrl(val) || (typeof key === 'string' && key.toLowerCase().indexOf('image') !== -1)) {
+                addImage(val);
+              }
+            } else {
+              walk(val);
+            }
+          });
+        }
+      };
+      walk(data);
+    } catch (e) {}
+  });
+
+  // Embedded JSON/script state (X, TikTok, Facebook, Pinterest, Reddit, generic apps).
+  const scanScriptText = (text) => {
+    if (!text || text.length > 800000) return;
+    const decoded = text.split('\\/').join('/').replace(/\\u0026/gi, '&').replace(/&amp;/g, '&');
+    const re = /https?:\/\/[^"'\s<>\\)]+?\.(?:jpe?g|png|webp|gif|avif)(?:\?[^"'\s<>\\)]*)?|https?:\/\/[^"'\s<>\\)]+?[?&](?:format|fm)=(?:jpe?g|png|webp|gif|avif)[^"'\s<>\\)]*/gi;
+    let m;
+    let count = 0;
+    while ((m = re.exec(decoded)) !== null && count < 80) {
+      count++;
+      const candidate = m[0];
+      if (looksLikeImageUrl(candidate)) addImage(candidate);
+    }
+  };
+  document.querySelectorAll('script').forEach((script) => {
+    const text = script.textContent || '';
+    if (!text) return;
+    const type = (script.getAttribute('type') || '').toLowerCase();
+    if (type === 'application/ld+json') return;
+    if (/(image|photo|thumbnail|display_url|image_url|contentUrl|og:image|picture)/i.test(text)) {
+      scanScriptText(text);
+    }
+  });
+
   return JSON.stringify(out);
 })()
 """
 
 private const val VIDEO_EXTRACTION_JS = """
 (function() {
+  const host = location.hostname.toLowerCase();
+  const isInstagram = host === 'instagram.com' || host.endsWith('.instagram.com');
   const out = [];
-  const isVideoUrl = (u) => {
-    if (!/^https?:\/\//i.test(u)) return false;
-    const clean = u.split('#')[0].split('?')[0].toLowerCase();
-    return clean.endsWith('.mp4') || clean.endsWith('.m4v') ||
-      clean.endsWith('.webm') || clean.endsWith('.mov');
-  };
-  const add = (u) => {
-    if (!u || typeof u !== 'string') return;
-    u = u.trim();
-    if (!u || u.startsWith('data:') || u.startsWith('blob:')) return;
+  const seen = {};
+  const videoExts = ['.mp4', '.m4v', '.webm', '.mov', '.mkv'];
+  const streamExts = ['.m3u8', '.mpd'];
+  const imageExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.bmp', '.avif', '.svg'];
+  const badExact = ['.js', '.css', '.json', '.html', '.htm', '.xml', '.woff', '.woff2', '.ttf', '.ico', '.pdf'];
+
+  const decodeUrl = (u) => {
+    if (!u || typeof u !== 'string') return '';
+    u = u.trim().replace(/&amp;/g, '&');
+    u = u.split('\\/').join('/').replace(/\\u0026/gi, '&');
     if (u.startsWith('//')) u = 'https:' + u;
-    if (!isVideoUrl(u)) return;
+    return u;
+  };
+  const isDirectVideoUrl = (u) => {
+    const clean = u.split('#')[0].split('?')[0].toLowerCase();
+    return videoExts.some((ext) => clean.endsWith(ext));
+  };
+  const isStreamUrl = (u) => {
+    const clean = u.split('#')[0].split('?')[0].toLowerCase();
+    return streamExts.some((ext) => clean.endsWith(ext));
+  };
+  const addVideo = (raw, trusted) => {
+    const u = decodeUrl(String(raw || ''));
+    if (!u || u.startsWith('data:') || u.startsWith('blob:')) return;
+    if (!/^https?:\/\//i.test(u)) return;
+    const clean = u.split('#')[0].split('?')[0].toLowerCase();
+    const query = (u.split('?')[1] || '').toLowerCase();
+    if (badExact.some((ext) => clean.endsWith(ext))) return;
+    if (imageExts.some((ext) => clean.endsWith(ext))) return;
+    if (clean.indexOf('favicon') !== -1 || clean.indexOf('/sprite') !== -1 || clean.indexOf('emoji') !== -1) return;
+
+    const direct = isDirectVideoUrl(u) || query.indexOf('mime=video') !== -1 || query.indexOf('format=mp4') !== -1;
+    const stream = isStreamUrl(u);
+    if (!direct && !stream && !trusted) return;
+    const key = u.split('#')[0].split('?')[0];
+    if (seen[key]) return;
+    seen[key] = true;
     out.push(u);
   };
+
   const selectRoot = () => {
     let candidates = Array.from(document.querySelectorAll('article'));
     if (!candidates.length) candidates = Array.from(document.querySelectorAll('main'));
@@ -1052,26 +1493,69 @@ private const val VIDEO_EXTRACTION_JS = """
       });
       if (area > bestArea) { bestArea = area; bestRoot = root; }
     });
+    if (!isInstagram && bestArea <= 0) return document;
     return bestRoot;
   };
   const root = selectRoot();
+
   root.querySelectorAll('video').forEach((v) => {
-    add(v.currentSrc);
-    add(v.src);
-    const attrSrc = v.getAttribute('src');
-    if (attrSrc) add(attrSrc);
-    v.querySelectorAll('source[src]').forEach((s) => {
-      add(s.src || s.getAttribute('src'));
+    addVideo(v.currentSrc, true);
+    addVideo(v.src, true);
+    addVideo(v.getAttribute('src'), true);
+    addVideo(v.getAttribute('data-src'), true);
+    v.querySelectorAll('source[src], source[data-src]').forEach((source) => {
+      addVideo(source.src || source.getAttribute('src') || source.getAttribute('data-src'), true);
     });
   });
+
   document.querySelectorAll('meta').forEach((m) => {
     const key = (m.getAttribute('property') || m.getAttribute('name') || '').toLowerCase();
-    if (key === 'og:video' || key === 'og:video:secure_url' || key === 'twitter:player:stream') {
-      if (m.content) add(m.content);
+    if (key === 'og:video' || key === 'og:video:secure_url' || key === 'og:video:url' ||
+        key === 'twitter:player:stream') {
+      if (m.content) addVideo(m.content, true);
     }
   });
+
+  root.querySelectorAll('a[href]').forEach((a) => {
+    try {
+      const u = new URL(a.getAttribute('href'), location.href).href;
+      if (isDirectVideoUrl(u) || isStreamUrl(u)) addVideo(u, false);
+    } catch (e) {}
+  });
+
+  const scanText = (text) => {
+    if (!text || text.length > 800000) return;
+    const decoded = text.split('\\/').join('/').replace(/\\u0026/gi, '&').replace(/&amp;/g, '&');
+    const urlRe = /https?:\/\/[^"'\s<>]+?\.(?:mp4|m4v|webm|mov|mkv|m3u8|mpd)(?:\?[^"'\s<>]*)?/gi;
+    let m;
+    let count = 0;
+    while ((m = urlRe.exec(decoded)) !== null && count < 60) {
+      count++;
+      addVideo(m[0], false);
+    }
+    const keyRe = /"(?:playAddr|play_addr|downloadAddr|download_addr|video_url|videoUrl|playbackUrl|playable_url|playable_url_quality_hd|browser_native_hd_url|browser_native_sd_url|hd_src|sd_src|masterUrl|master_url|contentUrl)"\s*:\s*"([^"]+)"/g;
+    let k;
+    let kCount = 0;
+    while ((k = keyRe.exec(decoded)) !== null && kCount < 40) {
+      kCount++;
+      addVideo(k[1], true);
+    }
+  };
+  document.querySelectorAll('script').forEach((script) => {
+    const text = script.textContent || '';
+    if (!text) return;
+    const type = (script.getAttribute('type') || '').toLowerCase();
+    if (type === 'application/ld+json') {
+      scanText(text);
+      return;
+    }
+    if (/(video|playAddr|downloadAddr|playable_url|mp4|m3u8|mpd|stream)/i.test(text)) {
+      scanText(text);
+    }
+  });
+
   return JSON.stringify({
-    hasVideo: root.querySelectorAll('video').length > 0,
+    hasVideo: document.querySelectorAll('video').length > 0,
     videos: out
   });
 })()
@@ -1107,6 +1591,7 @@ fun InAppBrowser(
     var pageLoaderText by remember { mutableStateOf<String?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
+    val lastScrollScan = remember { longArrayOf(0L) }
 
     fun isLoginOrChallenge(value: String?): Boolean {
         if (value.isNullOrBlank()) return false
@@ -1185,13 +1670,18 @@ fun InAppBrowser(
     val publishVideos: (Collection<String>) -> Unit = remember {
         { candidates ->
             val added = candidates
-                .mapNotNull { normalizeVideoUrl(it) }
+                .mapNotNull { normalizeVideoUrl(it, allowExtensionless = true) }
                 .filter { seenVideos.add(canonicalMediaKey(it)) }
             if (added.isNotEmpty()) {
-                Log.d(TAG, "publishVideos: +${added.size} video(s) (${added.first()})")
+                val direct = added.filterNot { isStreamUrl(it) }
+                Log.d(
+                    TAG,
+                    "publishVideos: +${added.size} video/stream(s), direct=${direct.size} " +
+                        "(${added.first()})"
+                )
                 scope.launch {
                     videos.addAll(added)
-                    selectedVideos.value = selectedVideos.value + added
+                    selectedVideos.value = selectedVideos.value + direct
                 }
             } else {
                 Log.v(TAG, "publishVideos: ${candidates.size} candidate(s), all duplicates/invalid")
@@ -1251,7 +1741,7 @@ fun InAppBrowser(
                                 val array = json.optJSONArray("videos")
                                 val found = if (array != null) {
                                     (0 until array.length()).mapNotNull { index ->
-                                        normalizeVideoUrl(array.optString(index))
+                                        normalizeVideoUrl(array.optString(index), allowExtensionless = true)
                                     }
                                 } else {
                                     emptyList()
@@ -1424,12 +1914,23 @@ fun InAppBrowser(
                         settings.javaScriptCanOpenWindowsAutomatically = true
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        settings.mediaPlaybackRequiresUserGesture = false
                         // Without this + onCreateWindow below, login buttons that use
                         // target="_blank" / window.open silently do nothing.
                         settings.setSupportMultipleWindows(true)
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         Log.d(TAG, "WebView created UA=${settings.userAgentString}")
+
+                        // New media loads lazily while scrolling on many sites; rescan (throttled).
+                        setOnScrollChangeListener { _, _, _, _, _ ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastScrollScan[0] > 1500) {
+                                lastScrollScan[0] = now
+                                post { extractMedia(this) }
+                            }
+                        }
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onCreateWindow(
@@ -1646,8 +2147,10 @@ fun InAppBrowser(
                                 scope.launch {
                                     delay(1_500)
                                     extractMedia(view)
-                                    delay(2_500)
-                                    extractMedia(view)
+                                    repeat(3) {
+                                        delay(2_500)
+                                        extractMedia(view)
+                                    }
                                     // Interception is only a fallback for non-Instagram pages where
                                     // DOM extraction found nothing. For Instagram the article-scoped
                                     // DOM scan is authoritative, so side-loaded ads/thumbnails stay out.
@@ -1755,7 +2258,7 @@ fun InAppBrowser(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = { requestDownloads(selectedList) },
+                                    onClick = { requestDownloads(selectedList, false) },
                                     enabled = selectedList.isNotEmpty()
                                 ) {
                                     Text("Download images (${selectedList.size})")
@@ -1773,56 +2276,28 @@ fun InAppBrowser(
                                 }
                             }
 
-                            LazyColumn(
+                            LazyVerticalStaggeredGrid(
+                                columns = StaggeredGridCells.Fixed(2),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 230.dp)
+                                    .heightIn(max = 260.dp),
+                                verticalItemSpacing = 8.dp,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(images, key = { it }) { imageUrl ->
                                     val checked = imageUrl in selected.value
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                selected.value = if (checked) {
-                                                    selected.value - imageUrl
-                                                } else {
-                                                    selected.value + imageUrl
-                                                }
+                                    ImageGridCard(
+                                        imageUrl = imageUrl,
+                                        pageUrl = currentPageUrl,
+                                        checked = checked,
+                                        onToggle = {
+                                            selected.value = if (checked) {
+                                                selected.value - imageUrl
+                                            } else {
+                                                selected.value + imageUrl
                                             }
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Checkbox(
-                                            checked = checked,
-                                            onCheckedChange = { isChecked ->
-                                                selected.value = if (isChecked) {
-                                                    selected.value + imageUrl
-                                                } else {
-                                                    selected.value - imageUrl
-                                                }
-                                            }
-                                        )
-                                        RemoteThumbnail(
-                                            url = imageUrl,
-                                            pageUrl = currentPageUrl,
-                                            modifier = Modifier.size(84.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = mediaFileName(imageUrl),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.bodyMedium
-                                            )
-                                            Text(
-                                                text = "Image",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
                                         }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -1832,28 +2307,39 @@ fun InAppBrowser(
                                 text = "No videos found yet. Open a reel or video post, then tap Scan."
                             )
                         } else {
-                            val selectedVideoList = videos.filter { it in selectedVideos.value }
+                            val downloadableVideos = videos.filterNot { isStreamUrl(it) }
+                            val selectedVideoList = downloadableVideos.filter {
+                                it in selectedVideos.value
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = { requestDownloads(selectedVideoList) },
+                                    onClick = { requestDownloads(selectedVideoList, true) },
                                     enabled = selectedVideoList.isNotEmpty()
                                 ) {
                                     Text("Download videos (${selectedVideoList.size})")
                                 }
                                 TextButton(
                                     onClick = {
-                                        selectedVideos.value = if (selectedVideoList.size == videos.size) {
+                                        selectedVideos.value = if (
+                                            selectedVideoList.size == downloadableVideos.size &&
+                                            downloadableVideos.isNotEmpty()
+                                        ) {
                                             emptySet()
                                         } else {
-                                            videos.toSet()
+                                            downloadableVideos.toSet()
                                         }
                                     }
                                 ) {
-                                    Text(if (selectedVideoList.size == videos.size) "Select none" else "Select all")
+                                    Text(
+                                        if (
+                                            selectedVideoList.size == downloadableVideos.size &&
+                                            downloadableVideos.isNotEmpty()
+                                        ) "Select none" else "Select all"
+                                    )
                                 }
                             }
 
@@ -1863,11 +2349,12 @@ fun InAppBrowser(
                                     .heightIn(max = 230.dp)
                             ) {
                                 items(videos, key = { it }) { videoUrl ->
-                                    val checked = videoUrl in selectedVideos.value
+                                    val isStream = isStreamUrl(videoUrl)
+                                    val checked = !isStream && videoUrl in selectedVideos.value
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
+                                            .clickable(enabled = !isStream) {
                                                 selectedVideos.value = if (checked) {
                                                     selectedVideos.value - videoUrl
                                                 } else {
@@ -1879,6 +2366,7 @@ fun InAppBrowser(
                                     ) {
                                         Checkbox(
                                             checked = checked,
+                                            enabled = !isStream,
                                             onCheckedChange = { isChecked ->
                                                 selectedVideos.value = if (isChecked) {
                                                     selectedVideos.value + videoUrl
@@ -1895,21 +2383,19 @@ fun InAppBrowser(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = "▶",
-                                                style = MaterialTheme.typography.headlineMedium,
+                                                text = if (isStream) "HLS" else "▶",
+                                                style = if (isStream) {
+                                                    MaterialTheme.typography.labelLarge
+                                                } else {
+                                                    MaterialTheme.typography.headlineMedium
+                                                },
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        if (isStream) {
                                             Text(
-                                                text = mediaFileName(videoUrl),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.bodyMedium
-                                            )
-                                            Text(
-                                                text = "Video",
+                                                text = "Stream (not directly downloadable)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1958,6 +2444,7 @@ fun InAppBrowser(
                                 MediaTab.IMAGES
                             }
                             showImagesPanel = true
+                            webViewHolder[0]?.let { extractMedia(it) }
                         } else {
                             showImagesPanel = false
                         }
@@ -2025,7 +2512,11 @@ fun DownloadScreen(initialUrl: String, onExit: () -> Unit = {}) {
         Button(
             onClick = {
                 Log.d(TAG, "DownloadScreen: download clicked for '$url'")
-                requestDownloads(listOf(normalizePageUrl(url)))
+                val normalizedTarget = normalizePageUrl(url)
+                requestDownloads(
+                    listOf(normalizedTarget),
+                    isLikelyVideoUrl(normalizedTarget) || isStreamUrl(normalizedTarget)
+                )
             }
         ) {
             Text("Download")
