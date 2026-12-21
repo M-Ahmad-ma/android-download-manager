@@ -26,6 +26,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +44,7 @@ private fun ImageGridCard(
     checked: Boolean,
     onToggle: () -> Unit
 ) {
+    var imageSize by remember(imageUrl) { mutableStateOf<Pair<Int, Int>?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -53,7 +58,8 @@ private fun ImageGridCard(
                 url = imageUrl,
                 pageUrl = pageUrl,
                 modifier = Modifier.fillMaxWidth(),
-                useImageAspectRatio = true
+                useImageAspectRatio = true,
+                onImageSize = { width, height -> imageSize = width to height }
             )
             Surface(
                 modifier = Modifier
@@ -71,6 +77,23 @@ private fun ImageGridCard(
                         disabledUncheckedColor = Color.Transparent, // border when disabled & unchecked
                     )
                 )
+            }
+            val size = imageSize
+            if (size != null) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                ) {
+                    Text(
+                        text = "${size.first} × ${size.second}",
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
 //        Text(

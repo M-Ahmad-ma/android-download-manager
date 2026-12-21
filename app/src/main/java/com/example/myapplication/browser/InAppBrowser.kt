@@ -1,5 +1,6 @@
 package com.example.myapplication.browser
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
@@ -17,6 +18,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,8 +43,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.myapplication.download.mediaItemForUrl
 import com.example.myapplication.download.rememberMediaDownloader
 import com.example.myapplication.media.IMAGE_EXTRACTION_JS
 import com.example.myapplication.media.PAGE_DIAGNOSTICS_JS
@@ -54,11 +58,18 @@ import com.example.myapplication.media.isLikelyVideoUrl
 import com.example.myapplication.media.isStreamUrl
 import com.example.myapplication.media.normalizeImageUrl
 import com.example.myapplication.media.normalizeVideoUrl
+import com.example.myapplication.resolver.MediaKind
+import com.example.myapplication.resolver.ResolveResult
+import com.example.myapplication.resolver.ResolvedPost
+import com.example.myapplication.resolver.SiteResolverRegistry
+import com.example.myapplication.resolver.SupportedSite
+import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.TAG
 import com.example.myapplication.util.chromeLikeUserAgent
 import com.example.myapplication.util.isInstagramLoginUrl
 import com.example.myapplication.util.isPostPageUrl
 import com.example.myapplication.util.normalizePageUrl
+import com.example.myapplication.util.redactUrlForLog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -71,8 +82,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun InAppBrowser(
     url: String,
     onExit: () -> Unit,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    targetSite: SupportedSite? = null,
+    initialNotice: String? = null
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val seenUrls = remember { ConcurrentHashMap.newKeySet<String>() }
     val images = remember { mutableStateListOf<String>() }
@@ -84,9 +98,11 @@ fun InAppBrowser(
     val interceptedUrls = remember { ConcurrentHashMap.newKeySet<String>() }
     val interceptedVideos = remember { ConcurrentHashMap.newKeySet<String>() }
     val domImagesFound = remember { AtomicBoolean(false) }
+    val resolvingTarget = remember { AtomicBoolean(false) }
     var showImagesPanel by remember { mutableStateOf(false) }
     var selectedMediaTab by remember { mutableStateOf(MediaTab.IMAGES) }
     var status by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf(initialNotice) }
     var progress by remember { mutableStateOf(0) }
     var addressText by remember { mutableStateOf(url) }
     var currentPageUrl by remember { mutableStateOf(url) }
@@ -195,6 +211,74 @@ fun InAppBrowser(
         }
     }
 
+    fun publishResolvedPost(post: ResolvedPost, reason: String) {
+        val newImages = post.media
+            .filter { it.kind == MediaKind.IMAGE }
+            .map { it.url }
+            .filter { seenUrls.add(canonicalMediaKey(it)) }
+        val newVideos = post.media
+            .filter { it.kind == MediaKind.VIDEO }
+            .map { it.url }
+            .filter { seenVideos.add(canonicalMediaKey(it)) }
+        AppLog.i(
+            "Browser",
+            "Targeted resolver [$reason] for ${post.site.displayName}: " +
+                "media=${post.media.size} newImages=${newImages.size} newVideos=${newVideos.size} " +
+                "title=\"${post.title}\""
+        )
+        if (newImages.isNotEmpty()) {
+            scope.launch {
+                images.addAll(newImages)
+                selected.value = selected.value + newImages
+            }
+        }
+        if (newVideos.isNotEmpty()) {
+            val directVideos = newVideos.filterNot { isStreamUrl(it) }
+            scope.launch {
+                videos.addAll(newVideos)
+                // Default to the best single video format to avoid downloading duplicates.
+                directVideos.firstOrNull()?.let { best ->
+                    selectedVideos.value = selectedVideos.value + best
+                }
+            }
+        }
+        status = when {
+            post.media.isEmpty() -> "No media found for this post"
+            newImages.isEmpty() && newVideos.isEmpty() -> "Media already listed"
+            else -> "Resolved ${post.media.size} item(s): ${post.title.take(60)}"
+        }
+    }
+
+    fun resolveTargetInBrowser(view: WebView, reason: String) {
+        val site = targetSite ?: return
+        if (!resolvingTarget.compareAndSet(false, true)) {
+            AppLog.v(TAG, "[Browser] Target resolve already running; skipping trigger=$reason")
+            return
+        }
+        val pageUrl = view.url ?: currentPageUrl
+        AppLog.i(
+            "Browser",
+            "Targeted resolve trigger=$reason site=${site.displayName} page=${redactUrlForLog(pageUrl)}"
+        )
+        scope.launch {
+            try {
+                when (val result = SiteResolverRegistry.resolve(context, pageUrl)) {
+                    is ResolveResult.Success -> publishResolvedPost(result.post, reason)
+                    is ResolveResult.NeedsLogin -> {
+                        status = "Login required to access this ${site.displayName} post"
+                        AppLog.w("Browser", "Targeted resolve needs login: ${result.reason}")
+                    }
+                    is ResolveResult.Failed -> {
+                        status = "Could not resolve this post: ${result.reason}"
+                        AppLog.w("Browser", "Targeted resolve failed: ${result.reason}")
+                    }
+                }
+            } finally {
+                resolvingTarget.set(false)
+            }
+        }
+    }
+
     val extractImages: (WebView) -> Unit = remember {
         { view ->
             runCatching {
@@ -284,6 +368,15 @@ fun InAppBrowser(
         { view ->
             extractImages(view)
             extractVideos(view)
+        }
+    }
+
+    fun scanPage(view: WebView, reason: String) {
+        if (targetSite != null) {
+            resolveTargetInBrowser(view, reason)
+        } else {
+            AppLog.d("Browser", "Generic media scan trigger=$reason")
+            extractMedia(view)
         }
     }
 
@@ -391,6 +484,29 @@ fun InAppBrowser(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                val noticeText = notice
+                if (!noticeText.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = noticeText,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { notice = null }) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -434,7 +550,9 @@ fun InAppBrowser(
                             val now = System.currentTimeMillis()
                             if (now - lastScrollScan[0] > 1500) {
                                 lastScrollScan[0] = now
-                                post { extractMedia(this) }
+                                if (targetSite == null) {
+                                    post { scanPage(this, "scroll") }
+                                }
                             }
                         }
 
@@ -543,6 +661,11 @@ fun InAppBrowser(
                             ) {
                                 super.onPageStarted(view, loadedUrl, favicon)
                                 Log.d(TAG, "WebView page started: $loadedUrl")
+                                AppLog.i(
+                                    "Browser",
+                                    "Page started url=${redactUrlForLog(loadedUrl)} " +
+                                        "targetSite=${targetSite?.displayName ?: "generic"}"
+                                )
                                 if (!loadedUrl.isNullOrBlank()) {
                                     if (view != null && maybeRewriteLoginUrl(view, Uri.parse(loadedUrl))) {
                                         return
@@ -569,10 +692,10 @@ fun InAppBrowser(
                                     trackPageUrl(visitedUrl)
                                 }
                                 updateNavState(view)
-                                if (view != null) {
+                                if (view != null && targetSite == null) {
                                     scope.launch {
                                         delay(1_500)
-                                        extractMedia(view)
+                                        scanPage(view, "history")
                                     }
                                 }
                             }
@@ -588,6 +711,13 @@ fun InAppBrowser(
                                     "WebView error on ${request?.url}: " +
                                         "${error?.errorCode} ${error?.description}"
                                 )
+                                if (request?.isForMainFrame == true) {
+                                    AppLog.e(
+                                        "Browser",
+                                        "Main-frame error on ${redactUrlForLog(request.url?.toString())}: " +
+                                            "${error?.errorCode} ${error?.description}"
+                                    )
+                                }
                             }
 
                             override fun onReceivedHttpError(
@@ -600,6 +730,13 @@ fun InAppBrowser(
                                     TAG,
                                     "WebView HTTP ${errorResponse?.statusCode} on ${request?.url}"
                                 )
+                                if (request?.isForMainFrame == true) {
+                                    AppLog.e(
+                                        "Browser",
+                                        "Main-frame HTTP ${errorResponse?.statusCode} on " +
+                                            redactUrlForLog(request.url?.toString())
+                                    )
+                                }
                             }
 
                             override fun shouldInterceptRequest(
@@ -611,11 +748,21 @@ fun InAppBrowser(
                                     val normalizedVideo = normalizeVideoUrl(requestUrl)
                                     if (normalizedVideo != null && interceptedVideos.add(normalizedVideo)) {
                                         Log.d(TAG, "Intercepted video candidate: $normalizedVideo")
+                                        AppLog.d(
+                                            "Browser",
+                                            "Intercepted video candidate host=${Uri.parse(normalizedVideo).host} " +
+                                                "path=${Uri.parse(normalizedVideo).path} " +
+                                                "url=${redactUrlForLog(normalizedVideo)}"
+                                        )
                                     }
                                 } else if (requestUrl != null && isLikelyImageUrl(requestUrl)) {
                                     val normalized = normalizeImageUrl(requestUrl)
                                     if (normalized != null && interceptedUrls.add(normalized)) {
                                         Log.d(TAG, "Intercepted image candidate: $normalized")
+                                        AppLog.d(
+                                            "Browser",
+                                            "Intercepted image candidate url=${redactUrlForLog(normalized)}"
+                                        )
                                     }
                                 } else if (requestUrl != null && (
                                         requestUrl.contains("scontent", ignoreCase = true) ||
@@ -632,6 +779,11 @@ fun InAppBrowser(
                             override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                                 super.onPageFinished(view, loadedUrl)
                                 Log.d(TAG, "WebView onPageFinished: url=$loadedUrl title=${view?.title}")
+                                AppLog.i(
+                                    "Browser",
+                                    "Page finished url=${redactUrlForLog(loadedUrl ?: view?.url)} " +
+                                        "title=\"${view?.title}\" targetSite=${targetSite?.displayName ?: "generic"}"
+                                )
                                 runCatching { CookieManager.getInstance().flush() }
                                 if (view == null) return
                                 progress = 100
@@ -639,8 +791,14 @@ fun InAppBrowser(
                                     trackPageUrl(loadedUrl)
                                 }
                                 updateNavState(view)
-                                // Run once immediately, then again after JS/lazy images settle.
-                                extractMedia(view)
+                                if (targetSite != null) {
+                                    // Targeted mode retries the site resolver using fresh WebView
+                                    // cookies after login instead of scraping the whole page.
+                                    resolveTargetInBrowser(view, "pageFinished")
+                                } else {
+                                    // Run once immediately, then again after JS/lazy images settle.
+                                    scanPage(view, "pageFinished")
+                                }
                                 logPageDiagnostics(view, "pageFinished")
                                 if (isLoginOrChallenge(loadedUrl ?: view.url)) {
                                     // React-rendered login/challenge pages stay blank for a
@@ -652,10 +810,15 @@ fun InAppBrowser(
                                 }
                                 scope.launch {
                                     delay(1_500)
-                                    extractMedia(view)
+                                    if (targetSite != null) {
+                                        // Single delayed retry for late client-side URL changes.
+                                        resolveTargetInBrowser(view, "pageFinished+1.5s")
+                                        return@launch
+                                    }
+                                    scanPage(view, "pageFinished+1.5s")
                                     repeat(3) {
                                         delay(2_500)
-                                        extractMedia(view)
+                                        scanPage(view, "delayedRescan")
                                     }
                                     // Interception is only a fallback for non-Instagram pages where
                                     // DOM extraction found nothing. For Instagram the article-scoped
@@ -667,6 +830,11 @@ fun InAppBrowser(
                                         }
                                         if (fallback.isNotEmpty()) {
                                             Log.d(TAG, "DOM scan empty; publishing ${fallback.size} intercepted non-Instagram image(s)")
+                                            AppLog.i(
+                                                "Browser",
+                                                "DOM scan empty; publishing ${fallback.size} intercepted " +
+                                                    "non-Instagram image(s)"
+                                            )
                                             publishImages(fallback)
                                         }
                                     }
@@ -718,9 +886,17 @@ fun InAppBrowser(
                 onTabSelected = { selectedMediaTab = it },
                 onSelectedImagesChange = { selected.value = it },
                 onSelectedVideosChange = { selectedVideos.value = it },
-                onDownloadImages = { urls -> requestDownloads(urls, false) },
-                onDownloadVideos = { urls -> requestDownloads(urls, true) },
-                onScan = { webViewHolder[0]?.let { extractMedia(it) } },
+                onDownloadImages = { urls ->
+                    requestDownloads(
+                        urls.map { mediaItemForUrl(it, isVideo = false, pageUrl = currentPageUrl) }
+                    )
+                },
+                onDownloadVideos = { urls ->
+                    requestDownloads(
+                        urls.map { mediaItemForUrl(it, isVideo = true, pageUrl = currentPageUrl) }
+                    )
+                },
+                onScan = { webViewHolder[0]?.let { scanPage(it, "mediaPanelScan") } },
                 onHide = { showImagesPanel = false }
             )
         }
@@ -760,7 +936,7 @@ fun InAppBrowser(
                                 MediaTab.IMAGES
                             }
                             showImagesPanel = true
-                            webViewHolder[0]?.let { extractMedia(it) }
+                            webViewHolder[0]?.let { scanPage(it, "toolbarMedia") }
                         } else {
                             showImagesPanel = false
                         }

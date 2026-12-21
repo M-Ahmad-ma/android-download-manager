@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private val thumbnailCache = LruCache<String, Bitmap>(64)
+private val imageDimensionCache = LruCache<String, Pair<Int, Int>>(64)
 
 private fun loadThumbnailBitmap(
     context: Context,
@@ -82,6 +84,7 @@ private fun loadThumbnailBitmap(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        imageDimensionCache.put(url, bounds.outWidth to bounds.outHeight)
 
         var sampleSize = 1
         while (bounds.outWidth / sampleSize > maxDimensionPx ||
@@ -108,9 +111,11 @@ fun RemoteThumbnail(
     url: String,
     pageUrl: String,
     modifier: Modifier = Modifier,
-    useImageAspectRatio: Boolean = false
+    useImageAspectRatio: Boolean = false,
+    onImageSize: ((Int, Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val currentOnImageSize by rememberUpdatedState(onImageSize)
     var bitmap by remember(url) { mutableStateOf(thumbnailCache.get(url)) }
     var attempted by remember(url) { mutableStateOf(thumbnailCache.get(url) != null) }
     var aspectRatio by remember(url) {
@@ -125,11 +130,17 @@ fun RemoteThumbnail(
     }
 
     LaunchedEffect(url) {
+        imageDimensionCache.get(url)?.let { dims ->
+            currentOnImageSize?.invoke(dims.first, dims.second)
+        }
         if (!attempted) {
             val loaded = withContext(Dispatchers.IO) {
                 loadThumbnailBitmap(context, url, pageUrl)
             }
             bitmap = loaded
+            imageDimensionCache.get(url)?.let { dims ->
+                currentOnImageSize?.invoke(dims.first, dims.second)
+            }
             if (loaded != null && loaded.height > 0) {
                 aspectRatio = (loaded.width.toFloat() / loaded.height.toFloat())
                     .coerceIn(0.6f, 1.6f)

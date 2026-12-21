@@ -1,6 +1,7 @@
 package com.example.myapplication.ui
 
 import android.util.Log
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -16,17 +17,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.download.mediaItemForUrl
 import com.example.myapplication.download.rememberMediaDownloader
 import com.example.myapplication.media.isLikelyVideoUrl
-import com.example.myapplication.media.isStreamUrl
 import com.example.myapplication.util.TAG
 import com.example.myapplication.util.normalizePageUrl
 
 @Composable
 fun DownloadScreen(initialUrl: String, onExit: () -> Unit = {}) {
-    val context = LocalContext.current
     var url by remember { mutableStateOf(initialUrl) }
     var status by remember { mutableStateOf("") }
     val requestDownloads = rememberMediaDownloader(
@@ -49,11 +48,16 @@ fun DownloadScreen(initialUrl: String, onExit: () -> Unit = {}) {
         )
         Button(
             onClick = {
-                Log.d(TAG, "DownloadScreen: download clicked for '$url'")
+                Log.d(TAG, "[Route] DownloadScreen: download clicked for '$url'")
                 val normalizedTarget = normalizePageUrl(url)
                 requestDownloads(
-                    listOf(normalizedTarget),
-                    isLikelyVideoUrl(normalizedTarget) || isStreamUrl(normalizedTarget)
+                    listOf(
+                        mediaItemForUrl(
+                            url = normalizedTarget,
+                            isVideo = isLikelyVideoUrl(normalizedTarget),
+                            pageUrl = normalizedTarget
+                        )
+                    )
                 )
             }
         ) {
