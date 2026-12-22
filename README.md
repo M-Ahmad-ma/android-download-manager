@@ -1,16 +1,17 @@
 # PostSaver
 
-PostSaver is an Android app built with Kotlin and Jetpack Compose for opening links from social media apps and websites, discovering downloadable images and videos in an in-app browser, previewing them, and saving them to the device.
+PostSaver is an Android app built with Kotlin and Jetpack Compose for opening links from social media apps and websites, resolving the target post's media directly when possible (YouTube, Pinterest, Facebook), and falling back to an in-app browser with media discovery for other sites.
 
-The app originally started as a small Instagram image downloader and was expanded into a generic social-media/downloader browser with a modularized Kotlin codebase.
+The app originally started as a small Instagram image downloader and was expanded into a universal social-media downloader with site-specific resolvers, yt-dlp/ffmpeg video extraction, a verified media downloader, and a modularized Kotlin codebase.
 
-> **Important:** The latest modularization refactor has not been build-verified or device-tested because the requested workflow for that change was implementation only. Older pre-refactor versions were compiled and tested on a connected Android device during development.
+> **Important:** The latest implementation has been built and device-tested. YouTube resolution and download were verified on a connected Android device using the bundled yt-dlp runtime, including format selection, video+audio merging via ffmpeg, metadata/audio validation, and saving to `Movies`. The bundled `youtubedl-android` runtime adds Python/ffmpeg native libraries, so the debug APK is large (about 100 MB with `arm64-v8a` and `armeabi-v7a` ABIs).
 
 ---
 
 ## Table of Contents
 
 - [Features](#features)
+- [Latest Implemented Changes](#latest-implemented-changes)
 - [How the App Works](#how-the-app-works)
 - [Development History / What We Built](#development-history--what-we-built)
 - [Project Structure](#project-structure)
@@ -41,15 +42,19 @@ The app originally started as a small Instagram image downloader and was expande
 ### Link Handling
 
 - Paste a URL on the home screen and tap **Open Link**.
+- **Auto-fill from clipboard**: when the home screen starts or resumes, clipboard text is checked for a URL (plain link, `www.` link, bare domain, or text containing a URL) and the input field is auto-filled. Manually typed text is never overwritten, and the clipboard URL is logged under `[Clipboard]`.
 - Receive links shared from other Android apps via the Android share sheet (`ACTION_SEND` text).
-- Automatically classifies a link as:
-  - **HTML page** → open in the built-in browser.
+- Re-sharing the same link while the app is open re-triggers the flow via a request ID.
+- Automatically routes a link:
+  - **YouTube, Pinterest, Facebook** → site-specific resolver; resolved media opens in the `ResolvedMediaScreen`.
+  - **Other HTML pages** → open in the built-in browser with media panel.
   - **Direct file URL** → open the direct download screen.
+- If a supported site needs login or resolution fails, the app falls back to the in-app browser in targeted mode, where it retries the resolver after login instead of scraping unrelated page media.
 - URL cleaning:
   - Trims whitespace and normalizes missing `https://`.
   - Removes stacked/concatenated duplicate URLs caused by a bad paste.
   - Strips trailing punctuation.
-- Shows a loading/checking screen while probing the link.
+- Shows a loading/checking screen while resolving or probing the link.
 
 ### Built-In Browser
 
@@ -138,17 +143,15 @@ The app originally started as a small Instagram image downloader and was expande
 
 ### Downloads
 
-- Uses Android `DownloadManager`.
-- Images saved to **Pictures**.
-- Videos saved to **Movies**.
-- Sends `User-Agent`, `Referer`, and `Cookie` headers when available.
-- Shows a completion notification.
-- Tracks enqueued download IDs and reports completion/failure via a broadcast receiver.
-- Downloads triggered through the recording screen still show a status update after completion.
-- HLS/DASH stream URLs are skipped with a status message rather than downloading an unplayable playlist.
-- Runtime `WRITE_EXTERNAL_STORAGE` permission request on Android 9 and below when needed for browser downloads.
-- Unique filenames with timestamp + index.
-- File extension detection from URL path or `format`/`fm` query parameters, with fallback to `mp4` for videos and `jpg` for images.
+- Uses the verified `MediaFileDownloader` pipeline (direct HTTP or bundled yt-dlp + ffmpeg).
+- Images saved to **Pictures**; videos saved to **Movies**.
+- Only publishes files after HTTP/signature validation and image/video playability checks; HTML error/login pages and corrupt/audio-less videos are rejected.
+- Sends `User-Agent`, `Referer`, Cookies, and resolver headers when available.
+- Shows progress/status updates in the resolved/media screen.
+- Unique filenames derived from title/URL + timestamp with extension chosen from verified media type.
+- HLS/DASH direct stream URLs are skipped with a status message (video pins/videos that can be handled by yt-dlp use the yt-dlp path).
+- Runtime `WRITE_EXTERNAL_STORAGE` permission request on Android 9 and below when needed.
+- **yt-dlp path** downloads/merges best video+audio into MP4 using ffmpeg, validates the result, and publishes through MediaStore.
 
 ### Direct Download Screen
 
@@ -157,15 +160,115 @@ The app originally started as a small Instagram image downloader and was expande
 
 ### Share Sheet Support
 
-- Text links from other apps open in the built-in browser.
+- Text links from other apps are routed through site resolvers first (YouTube/Pinterest/Facebook), then the in-app browser for generic sites.
 - Shared images/videos (`ACTION_SEND`) and multiple shared images/videos (`ACTION_SEND_MULTIPLE`) are saved directly to Pictures/Movies using `MediaStore` on Android 10+ and public storage + `MediaScannerConnection` on older versions.
 - Shared media handling runs on `Dispatchers.IO` and shows a Toast with the result.
+
+### Clipboard Auto-Fill
+
+- Home screen reads clipboard text on start/resume and pre-fills a detected URL (plain URL, `www.` URL, bare domain, or URL inside text).
+- Does not overwrite manually typed input; logs under `[Clipboard]`.
 
 ### App Branding and Modularization
 
 - App display name changed from **My Application** to **PostSaver**.
-- Single monolithic `MainActivity.kt` (~2,500 lines) was split into focused packages/files.
-- Function names were clarified (`rememberMediaDownloader`, `enqueueMediaDownload`).
+- Single monolithic `MainActivity.kt` (~2,500 lines) was split into focused packages/files, later extended with resolver/yt-dlp/verified-downloader packages.
+- Function names were clarified (`rememberMediaDownloader`, `downloadItemAndSaveMedia`).
+
+---
+
+## Latest Implemented Changes
+
+These changes are implemented in the current codebase (commits `cfff196` and `249597c`):
+
+### Site-Specific Link Resolution
+
+Links from supported sites are resolved **before** opening the WebView:
+
+- **Routing** (`resolver/SiteResolverRegistry.kt`, `resolver/ResolvedMedia.kt`):
+  - `SiteDetector` classifies YouTube, Pinterest, and Facebook links.
+  - Resolvers run on `Dispatchers.IO` and return `ResolveResult.Success`, `NeedsLogin`, or `Failed`.
+  - Success opens `ui/ResolvedMediaScreen.kt` with preview, title, format/resolution options, file size where known, and direct **Download** button.
+  - `NeedsLogin`/`Failed` falls back to `InAppBrowser` in targeted mode with a dismissible notice. On page finish/Scan it retries the resolver using fresh WebView cookies instead of running generic whole-page scraping.
+- **YouTube** (`resolver/YouTubeResolver.kt`, `resolver/YtDlpVideoResolver.kt`):
+  - Parses `youtube.com/watch`, `youtu.be`, Shorts, Live, Embed, and Music links.
+  - Resolves video metadata and formats through the bundled **yt-dlp** runtime.
+  - Offers selectable resolution options from available video heights (e.g. 2160p, 1440p, 1080p, 720p, 480p, 360p, 240p, 144p).
+  - Downloads use `bestvideo[height<=H][ext=mp4]+bestaudio[ext=m4a]` with fallbacks and `--merge-output-format mp4`; ffmpeg muxes video+audio into a playable MP4.
+  - WebView cookies for the shared site are exported to a Netscape-format cookie file and passed to yt-dlp.
+  - If extraction/download fails, the yt-dlp binary is updated from the nightly channel (throttled to once per 10 minutes) and retried once.
+- **Pinterest** (`resolver/PinterestResolver.kt`):
+  - Resolves `pin.it` short links/redirects and pin IDs from `/pin/<id>/` or slug URLs.
+  - Reads pin data from embedded page JSON (`__PWS_INITIAL_PROPS__`, `__PWS_DATA__`, `__INITIAL_STATE__`, JSON-LD), then `PinResource/get`, then `og:image`/`og:video` fallback.
+  - Only targets the requested pin; related pins, recommendations, profile images, and small thumbnails are ignored.
+  - Selects the largest/original image and upgrades `i.pinimg.com` size paths to `/originals/` when valid.
+  - Direct MP4 pin videos are preferred; HLS/DASH-only or extraction failures fall back to yt-dlp for that pin.
+- **Facebook** (`resolver/FacebookResolver.kt`):
+  - Handles `facebook.com`, `m.facebook.com`, `mbasic.facebook.com`, `fb.watch`, `fb.com`, and `l.facebook.com/l.php` redirect wrappers.
+  - Video/reel URLs use yt-dlp first, with manual page parsing as fallback.
+  - Photo posts target the post's own image via `og:image`/embedded media keys; embed/player pages, manifests, and unrelated media are rejected.
+  - Detects login/checkpoint walls and falls back to the browser for login.
+
+### yt-dlp and ffmpeg Integration
+
+- Dependencies added in `app/build.gradle.kts`:
+  - `io.github.junkfood02.youtubedl-android:library:0.18.1`
+  - `io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1`
+- ABI filters limited to `arm64-v8a` and `armeabi-v7a`; `packaging.jniLibs.useLegacyPackaging = true` and `android:extractNativeLibs="true"` are set so the bundled Python/ffmpeg payloads are extracted correctly.
+- `resolver/YtDlpManager.kt` initializes Python + yt-dlp + ffmpeg once on a background thread and exposes throttled nightly binary updates.
+- `resolver/YtDlpCookies.kt` exports existing app WebView cookies in Netscape cookie-file format (including the required `# Netscape HTTP Cookie File` header).
+- `resolver/YtDlpOptions.kt` configures YouTube extraction with the `visionos` client. This avoids:
+  - Missing GVS PO Token errors from the `android_vr` client's HTTPS formats (`Requested format is not available`).
+  - Extremely slow web-client JS challenge solving on lower-end/32-bit devices.
+- `download/MediaFileDownloader.kt` runs yt-dlp to a temporary app-cache directory, locates the merged output file, validates it, and publishes it through MediaStore.
+- **Fixed YouTube bug (commit `249597c`)**:
+  - Cookie files previously lacked the Netscape header, causing yt-dlp to fail with `does not look like a Netscape format cookies file`; the error was misclassified as a login requirement, so the app fell back to WebView.
+  - The `android_vr` client was replaced with `visionos` because its high-resolution HTTPS formats required a GVS PO Token that was unavailable.
+  - Device verification: resolution returned quality options and a 144p test download merged video+audio to a valid MP4 with an audio track and saved to `Movies`.
+
+### Verified Media Downloader
+
+- `download/MediaFileDownloader.kt` replaces the earlier `DownloadManager` flow for resolved and browser media.
+- Downloads to an app-cache temp file with manual redirect handling and headers (`User-Agent`, `Referer`, cookies, custom resolver headers).
+- Validates:
+  - HTTP status and Content-Type (rejects HTML/text/JSON responses).
+  - File signature via `media/MediaSniffer.kt` (JPEG, PNG, WebP, GIF, BMP, HEIC, AVIF, MP4/MOV, WebM/MKV).
+  - Expected media kind (image vs video).
+  - Images via `BitmapFactory` bounds; videos via `MediaMetadataRetriever` duration/video track, plus audio-track requirement for YouTube/yt-dlp items.
+- Chooses extension/MIME from detected content rather than URL guessing.
+- Publishes to MediaStore `Pictures`/`Movies` on Android 10+ (pending item cleanup on failure) and public storage + media scan on older Android versions.
+- Reports in-app status/progress and keeps legacy storage permission handling for Android 9 and below.
+
+### Image Resolution / Size Display
+
+- `resolver/MediaProbe.kt` reads up to 128 KB for image probes and decodes original image dimensions from headers (`width`, `height`) and total size from `Content-Range`/`Content-Length`.
+- `ResolvedMediaScreen` shows:
+  - Resolution overlay on the preview image.
+  - Resolution and file size on each image/video option row.
+  - Fallback dimensions from the loaded thumbnail if metadata lacked them.
+- `browser/MediaThumbnails.kt` caches original image dimensions alongside bitmaps and reports them to callers.
+- `browser/MediaPanel.kt` image grid cards display a `width × height` badge on each image.
+
+### Clipboard Auto-Fill
+
+- `ui/ParseUrlScreen.kt` reads clipboard text when `StartScreen` starts or resumes (posting the read slightly after `ON_RESUME` so Android 10+ clipboard focus rules are satisfied).
+- `util/UrlInspector.kt` provides `extractUrlFromText` for plain URLs, `www.` links, bare domains, and text containing a URL.
+- Auto-filled URLs are populated into the input field; manually typed text is preserved and not overwritten.
+- Clipboard auto-fill is logged under `[Clipboard]`.
+
+### Logging, Tests, and Files Added
+
+- `util/Logging.kt` adds structured `AppLog` methods (`v/d/i/w/e`) and URL/header redaction helpers (`redactUrlForLog`, `redactHeadersForLog`) that mask signed query tokens and cookies.
+- `resolver/HttpFetcher.kt`, `MediaProbe.kt`, and resolvers log redirect chains, HTTP status, content type, candidate URLs, rejection reasons, and selected formats.
+- Unit tests added:
+  - `app/src/test/java/com/example/myapplication/MediaSnifferTest.kt`
+  - `app/src/test/java/com/example/myapplication/ResolverParsingTest.kt`
+- New source files:
+  - `resolver/` (`ResolvedMedia.kt`, `HttpFetcher.kt`, `ParsingUtils.kt`, `MediaProbe.kt`, `SiteResolverRegistry.kt`, `YouTubeResolver.kt`, `PinterestResolver.kt`, `FacebookResolver.kt`, `YtDlpManager.kt`, `YtDlpVideoResolver.kt`, `YtDlpCookies.kt`, `YtDlpOptions.kt`)
+  - `media/MediaSniffer.kt`
+  - `download/MediaFileDownloader.kt`
+  - `ui/ResolvedMediaScreen.kt`
+- **License note:** `youtubedl-android` is GPL-3.0 licensed; redistributing the app is subject to GPL-3.0 obligations.
 
 ---
 
@@ -176,18 +279,19 @@ The app originally started as a small Instagram image downloader and was expande
 `MainActivity` receives the launcher or share intent and delegates to `share/SharedIntentHandler.kt`:
 
 - If the intent contains a shared image/video URI → save it directly.
-- Otherwise extract a shared URL (or use pasted input) → update `incomingUrl` state.
-- Compose renders `ParseUrl(initialUrl = incomingUrl)`.
+- Otherwise extract a shared URL (or use pasted input) → update `incomingUrl` + `incomingRequestId` state.
+- Compose renders `ParseUrl(initialUrl = incomingUrl, initialRequestId = incomingRequestId)`.
 
-### 2. Link Classification
+### 2. Clipboard Auto-Fill and Link Routing
 
-`ui/ParseUrlScreen.kt` calls `util/UrlInspector.kt`:
+`ui/ParseUrlScreen.kt` + `util/UrlInspector.kt`:
 
+- `StartScreen` reads clipboard text on start/resume (with a small post-resume delay for Android 10+ focus rules) and auto-fills a detected URL without overwriting manual input.
 - Clean and normalize the URL.
-- Probe with `HEAD`.
-- If HEAD is inconclusive/blocked, probe with ranged `GET` (`Range: bytes=0-2047`).
-- Determine HTML via `Content-Type` and body sniffing.
-- Route to `InAppBrowser` or `DownloadScreen`.
+- If the host matches YouTube, Pinterest, or Facebook → run `SiteResolverRegistry.resolve` on IO:
+  - Success → `ResolvedMediaScreen`.
+  - `NeedsLogin`/`Failed` → `InAppBrowser` targeted mode (retries resolver on page finish/Scan) with a notice.
+- Otherwise probe with `HEAD` then ranged `GET` (`Range: bytes=0-2047`) to determine HTML via `Content-Type` and body sniffing, then route to `InAppBrowser` or `DownloadScreen`.
 
 ### 3. In-App Browser Loading
 
@@ -195,8 +299,8 @@ The app originally started as a small Instagram image downloader and was expande
 
 - Creates a configured `WebView` with explicit `MATCH_PARENT` layout params.
 - Loads the URL with a Chrome-like UA.
-- Handles navigation, popups, login loaders, and cookies.
-- On page start/finish/navigation history/scroll/timer, invokes `extractMedia`.
+- Handles navigation, popups, login loaders, cookies, and optional `targetSite`/notice fallback mode.
+- Generic mode scans DOM/network media on page lifecycle/scroll/delayed triggers; targeted mode retries the site resolver with fresh WebView cookies instead of scraping whole-page media.
 
 ### 4. Media Extraction
 
@@ -214,27 +318,27 @@ Network requests are also observed through `shouldInterceptRequest`:
 
 ### 5. Preview and Selection
 
-`browser/MediaPanel.kt` displays media tabs and selection UI:
-
-- Images are shown in a staggered grid using `RemoteThumbnail`.
-- Videos are shown in a list.
-- Selections are stored as `Set<String>` in `InAppBrowser`.
+- For supported sites, `ui/ResolvedMediaScreen.kt` shows the resolved post preview, title/metadata, selectable video quality options, image choices with resolution/size details, and a direct Download button.
+- For generic pages, `browser/MediaPanel.kt` displays media tabs and selection UI:
+  - Images are shown in a staggered grid using `RemoteThumbnail`, with a `width × height` badge overlay.
+  - Videos are shown in a list.
 
 ### 6. Downloading
 
-`download/MediaDownloader.kt`:
+`download/MediaDownloader.kt` + `download/MediaFileDownloader.kt`:
 
-- `rememberMediaDownloader` returns a `(List<String>, Boolean) -> Unit` action.
+- `rememberMediaDownloader` returns a `(List<ResolvedMediaItem>) -> Unit` action.
 - Requests legacy permission if necessary.
-- Enqueues each non-stream URL with `DownloadManager`.
-- Tracks enqueued IDs and listens for `ACTION_DOWNLOAD_COMPLETE`.
+- Direct HTTP items → streaming downloader with redirects/headers, signature/MIME sniffing, image/video validation, MediaStore save.
+- yt-dlp items → `YoutubeDL.execute` with format selector, cookies, ffmpeg merge, update+retry on failure, output validation, MediaStore save.
+- Progress/status strings are shown in the UI; HLS/DASH direct streams are skipped.
 
 ### 7. Thumbnail Loading
 
 `browser/MediaThumbnails.kt`:
 
-- Uses an `LruCache` for decoded bitmaps.
-- Downloads image bytes on `Dispatchers.IO`, decodes a downsampled bitmap, and displays it via Compose `Image`.
+- Uses an `LruCache` for decoded bitmaps and a parallel cache for original image dimensions.
+- Downloads image bytes on `Dispatchers.IO`, decodes a downsampled bitmap, reports original size via `onImageSize`, and displays it via Compose `Image`.
 
 ---
 
@@ -276,6 +380,12 @@ The following major changes were made over the course of development:
      `share`, `util`, `media`, `download`, `browser`, `ui`.
    - Extracted the media panel and thumbnail loader from the browser screen.
    - Renamed functions to match the broader media scope.
+10. **Universal video/capture pipeline (commits `cfff196`, `249597c`)**
+   - Added site-specific resolvers for YouTube/Pinterest/Facebook with targeted post extraction.
+   - Added bundled yt-dlp + ffmpeg, WebView cookie export, `visionos` YouTube client selection, nightly update retry, and fixed Netscape cookie-file format.
+   - Added verified streaming downloader with magic-byte sniffing, image dimensions, video/audio track validation, and MediaStore publishing.
+   - Added image resolution/size display and clipboard URL auto-fill.
+   - Added structured redacted logging (`[Route]`, `[YtDlp]`, `[HTTP]`, `[Download]`, `[Browser]`, `[Clipboard]`, etc.) and parser/sniffer unit tests.
 
 ---
 
@@ -290,9 +400,24 @@ app/src/main/java/com/example/myapplication/
 │   ├── Logging.kt
 │   └── UrlInspector.kt
 ├── media/
+│   ├── MediaSniffer.kt
 │   ├── MediaUrls.kt
 │   └── ExtractionScripts.kt
+├── resolver/
+│   ├── ResolvedMedia.kt
+│   ├── HttpFetcher.kt
+│   ├── ParsingUtils.kt
+│   ├── MediaProbe.kt
+│   ├── SiteResolverRegistry.kt
+│   ├── YouTubeResolver.kt
+│   ├── PinterestResolver.kt
+│   ├── FacebookResolver.kt
+│   ├── YtDlpManager.kt
+│   ├── YtDlpVideoResolver.kt
+│   ├── YtDlpCookies.kt
+│   └── YtDlpOptions.kt
 ├── download/
+│   ├── MediaFileDownloader.kt
 │   └── MediaDownloader.kt
 ├── browser/
 │   ├── InAppBrowser.kt
@@ -300,6 +425,7 @@ app/src/main/java/com/example/myapplication/
 │   └── MediaThumbnails.kt
 ├── ui/
 │   ├── ParseUrlScreen.kt
+│   ├── ResolvedMediaScreen.kt
 │   ├── DownloadScreen.kt
 │   └── theme/
 │       ├── Color.kt
@@ -317,9 +443,10 @@ app/src/main/java/com/example/myapplication/
 - Activity entry point.
 - Enables edge-to-edge rendering.
 - Enables WebView debugging only when the app is debuggable.
-- Holds `incomingUrl` Compose state.
+- Holds `incomingUrl` + `incomingRequestId` Compose state so re-sharing the same link re-triggers flow.
+- Prewarms the bundled yt-dlp runtime (`YtDlpManager.ensureInitialized`) on a background thread.
 - Delegates share intent handling to `handleIncomingIntent`.
-- Sets Compose content with the app theme and `ParseUrl(initialUrl = incomingUrl)`.
+- Sets Compose content with the app theme and `ParseUrl(initialUrl = incomingUrl, initialRequestId = incomingRequestId)`.
 
 ### `share/SharedIntentHandler.kt`
 
@@ -333,12 +460,15 @@ app/src/main/java/com/example/myapplication/
 ### `util/Logging.kt`
 
 - Shared logging tag constant: `ImageDownloader` (legacy name retained for filter compatibility).
+- `AppLog` structured logger with area prefixes (`[Route]`, `[Resolve:YouTube]`, `[Resolve:Pinterest]`, `[Resolve:Facebook]`, `[HTTP]`, `[Clipboard]`, `[Browser]`, `[Download]`, `[YtDlp]`, etc.).
+- URL/header redaction helpers that mask signed query values and cookies in logs.
 
 ### `util/UrlInspector.kt`
 
 - Chrome-like user agent builder.
 - Instagram login/post URL helpers.
 - URL cleaning and scheme normalization.
+- `extractUrlFromText` for clipboard/share text URL detection (plain URL, `www.`, bare domain, or embedded URL).
 - HTML detection using HEAD then ranged GET with header/body checks.
 
 ### `media/MediaUrls.kt`
@@ -359,11 +489,36 @@ app/src/main/java/com/example/myapplication/
 
 ### `download/MediaDownloader.kt`
 
-- Builds `DownloadManager.Request` with headers/cookies.
-- Chooses Pictures vs Movies and filename.
-- Handles legacy storage permission request.
-- Tracks IDs and reports completion/failure.
-- Skips HLS/DASH streams with a status message.
+- Compose wrapper `rememberMediaDownloader(pageUrl, onStatus)` returning `(List<ResolvedMediaItem>) -> Unit`.
+- Dispatches to `downloadItemAndSaveMedia` (yt-dlp or direct HTTP).
+- Handles legacy storage permission request and in-app progress/status updates.
+- Skips HLS/DASH direct streams.
+
+### `download/MediaFileDownloader.kt`
+
+- Verified streaming downloader for direct HTTP media (headers, redirects, HTML/non-media rejection).
+- File-signature sniffing via `MediaSniffer`, image bounds validation, video/audio validation via `MediaMetadataRetriever`.
+- yt-dlp execution path with temp work directory, ffmpeg merging, update+retry, cookie export, output locating, validation, and MediaStore publishing.
+
+### `media/MediaSniffer.kt`
+
+- Magic-byte detection for JPEG/PNG/WebP/GIF/BMP/HEIC/AVIF/MP4/MOV/WebM/MKV.
+- HTML/text/JSON rejection helper and log byte-preview helper.
+
+### `resolver/`
+
+- `ResolvedMedia.kt`: `SupportedSite`, `MediaKind`, `YtDlpSpec`, `ResolvedMediaItem`, `ResolvedPost`, `ResolveResult`, `SiteDetector`.
+- `HttpFetcher.kt`: manual redirect handling, cookie store integration, GET/POST/probe helpers with structured logging.
+- `ParsingUtils.kt`: URL/query parsing, HTML entity/JS escape decoding, meta tag extraction, balanced JSON extraction, JSON traversal.
+- `MediaProbe.kt`: ranged probe + signature/dimension/size validation for candidate media URLs.
+- `SiteResolverRegistry.kt`: dispatches YouTube/Pinterest/Facebook resolution on IO.
+- `YouTubeResolver.kt`: YouTube URL parsing and yt-dlp resolution dispatch.
+- `YtDlpVideoResolver.kt`: yt-dlp `getInfo`, metadata mapping, quality-choice building, cookie file use, update retry, error classification.
+- `YtDlpManager.kt`: one-time Python/yt-dlp/ffmpeg initialization and throttled nightly update.
+- `YtDlpCookies.kt`: Netscape-format cookie file export from app WebView cookies.
+- `YtDlpOptions.kt`: shared yt-dlp options and YouTube `visionos` client selection.
+- `PinterestResolver.kt`: pin ID/short-link resolution, embedded JSON/PinResource/meta parsing, original-image upgrade, targeted video resolution.
+- `FacebookResolver.kt`: URL/redirect handling, yt-dlp video path, meta/JSON photo/video extraction, login-wall detection.
 
 ### `browser/InAppBrowser.kt`
 
@@ -377,23 +532,29 @@ app/src/main/java/com/example/myapplication/
 
 - `MediaTab` enum (`IMAGES`, `VIDEOS`).
 - `MediaPanel` composable: tabs, status, selection buttons, image grid, video list.
-- `ImageGridCard`: staggered-grid image preview card with checkbox overlay.
+- `ImageGridCard`: staggered-grid image preview card with checkbox overlay and `width × height` resolution badge.
 - `MediaTabChip`: selectable tab chip.
 
 ### `browser/MediaThumbnails.kt`
 
-- In-memory bitmap cache.
+- In-memory bitmap + original-dimension cache.
 - HTTP thumbnail downloader (`User-Agent`, `Referer`, `Cookie`).
-- `RemoteThumbnail` composable with loading/error states and aspect-ratio sizing.
+- `RemoteThumbnail` composable with loading/error states, aspect-ratio sizing, and `onImageSize` callback.
 
 ### `ui/ParseUrlScreen.kt`
 
-- Link classification state machine (`LinkType.HTML` / `LinkType.FILE`).
-- `ParseUrl`, `StartScreen`, and `CheckingScreen`.
+- Link routing state machine (`Start`, `Checking`, `Resolved`, `Browser`, `File`).
+- Site resolver dispatch before WebView, initial request ID handling, and `ResolvedMediaScreen` navigation.
+- `StartScreen` performs clipboard URL auto-fill on resume/start.
+- `CheckingScreen` for resolver/probe progress.
+
+### `ui/ResolvedMediaScreen.kt`
+
+- Preview, title/author/description, video format radio selection, image selection, resolution/size/details display, Download button, and "Open page in browser" fallback.
 
 ### `ui/DownloadScreen.kt`
 
-- Direct URL input and download screen for non-HTML resources.
+- Direct URL input and verified download screen for non-HTML resources.
 
 ---
 
@@ -426,22 +587,24 @@ app/src/main/java/com/example/myapplication/
 
 ## Logging
 
-All logs use the tag `ImageDownloader` (kept from earlier development for continuity), including:
+All logs use the tag `ImageDownloader` (kept from earlier development for continuity):
 
 ```bash
 adb logcat -s ImageDownloader
 ```
 
-Logged events include:
+Log lines are prefixed with a pipeline area, for example:
 
-- URL cleaning/classification and probe responses.
-- Page diagnostics before/after React hydration.
-- JS extraction candidate counts.
-- Intercepted image/video candidates and skipped Instagram assets.
-- Login URL rewrite decisions.
-- Download enqueue/start/completion/failure information.
-- Thumbnail loading failures.
-- Shared media save failures.
+- `[Route]` — link routing, resolver chosen, fallback decisions.
+- `[Clipboard]` — clipboard URL auto-fill / skipped overwrite decisions.
+- `[Resolve:YouTube]`, `[Resolve:Pinterest]`, `[Resolve:Facebook]`, `[Resolve]` — resolver lifecycle, success/failure timing, selected media.
+- `[HTTP]` / resolver-specific HTTP logs — redirects, status codes, content type, body size, final URL.
+- `[YtDlp]` — runtime initialization/version, cookie export, getInfo timing, quality choices, download progress, ffmpeg merge result, update/retry.
+- `[Browser]` — WebView lifecycle/errors, targeted resolver retries, intercepted media, delayed rescans.
+- `[Download]` — HTTP validation, sniffed signature/type, image dimensions, video metadata (duration/video/audio tracks), MediaStore/public storage result, failures.
+- `[LiveTest]`/diagnostic logs (from temporary instrumentation tests only).
+
+Signed query parameters, cookies, and authorization headers are redacted in logs via `redactUrlForLog`/`redactHeadersForLog`; parameter names and safe format/id fields remain visible for debugging.
 
 ---
 

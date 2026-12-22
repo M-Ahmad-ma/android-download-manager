@@ -1,5 +1,9 @@
 package com.example.myapplication.ui
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -24,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.example.myapplication.browser.InAppBrowser
 import com.example.myapplication.resolver.ResolvedPost
 import com.example.myapplication.resolver.ResolveResult
@@ -32,6 +40,7 @@ import com.example.myapplication.resolver.SiteResolverRegistry
 import com.example.myapplication.resolver.SupportedSite
 import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.cleanUserInputUrl
+import com.example.myapplication.util.extractUrlFromText
 import com.example.myapplication.util.isHtmlUrl
 import com.example.myapplication.util.normalizePageUrl
 import com.example.myapplication.util.redactUrlForLog
@@ -182,10 +191,72 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
     }
 }
 
+private fun readClipboardUrl(context: Context): String? {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return null
+    if (clip.itemCount <= 0) return null
+    val rawText = runCatching { clip.getItemAt(0).coerceToText(context)?.toString() }
+        .getOrNull()
+        ?.trim()
+        .orEmpty()
+    if (rawText.isEmpty()) return null
+    val extracted = extractUrlFromText(rawText) ?: return null
+    return normalizePageUrl(cleanUserInputUrl(extracted))
+}
+
 @Composable
 fun StartScreen(onOpen: (String) -> Unit) {
+    val context = LocalContext.current
     // Always starts empty so pasting a new link never appends to an old URL.
     var text by remember { mutableStateOf("") }
+    var lastAutoFilledUrl by remember { mutableStateOf("") }
+
+    fun autoFillFromClipboard() {
+        val clipboardUrl = readClipboardUrl(context) ?: return
+        if (clipboardUrl == lastAutoFilledUrl) return
+        if (text.isBlank() || text == lastAutoFilledUrl) {
+            text = clipboardUrl
+            lastAutoFilledUrl = clipboardUrl
+            AppLog.i(
+                "Clipboard",
+                "Auto-filled URL from clipboard: ${redactUrlForLog(clipboardUrl)}"
+            )
+        } else {
+            AppLog.d("Clipboard", "Clipboard URL available but input already has user text")
+        }
+    }
+
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        val handler = Handler(Looper.getMainLooper())
+        val readRunnable = Runnable { autoFillFromClipboard() }
+        // Android 10+ can reject clipboard reads until the activity window has focus,
+        // so retry shortly after resume.
+        fun scheduleClipboardRead() {
+            handler.removeCallbacks(readRunnable)
+            handler.postDelayed(readRunnable, 250)
+        }
+        if (lifecycleOwner == null) {
+            scheduleClipboardRead()
+            onDispose {
+                handler.removeCallbacks(readRunnable)
+            }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    scheduleClipboardRead()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                scheduleClipboardRead()
+            }
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                handler.removeCallbacks(readRunnable)
+            }
+        }
+    }
 
     Column(
         modifier = Modifier

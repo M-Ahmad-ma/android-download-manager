@@ -54,6 +54,34 @@ fun isPostPageUrl(uri: Uri): Boolean {
 
 
 private val URL_SCHEME_REGEX = Regex("https?://", RegexOption.IGNORE_CASE)
+private val BARE_DOMAIN_REGEX = Regex(
+    "^(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(?::\\d+)?(?:/\\S*)?(?:\\?\\S*)?$"
+)
+
+/**
+ * Extracts the first plausible URL from arbitrary text (e.g. clipboard content
+ * such as "Check this out https://youtu.be/..."). Returns null for ordinary text.
+ */
+fun extractUrlFromText(raw: String): String? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    val httpMatch = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(text)
+    if (httpMatch != null) {
+        return cleanUserInputUrl(httpMatch.value).takeIf { it.isNotBlank() }
+    }
+    val wwwMatch = Regex(
+        "(?<![\\w.])www\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+(?:/\\S*)?",
+        RegexOption.IGNORE_CASE
+    ).find(text)
+    if (wwwMatch != null) {
+        return cleanUserInputUrl("https://${wwwMatch.value}").takeIf { it.isNotBlank() }
+    }
+    val token = cleanUserInputUrl(text)
+    if (token.isNotBlank() && !token.any { it.isWhitespace() } && BARE_DOMAIN_REGEX.matches(token)) {
+        return token
+    }
+    return null
+}
 
 /**
  * Cleans manual/share-sheet input. If multiple links get concatenated by a bad paste
