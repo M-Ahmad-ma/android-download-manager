@@ -5,7 +5,8 @@ import android.net.Uri
 enum class SupportedSite(val displayName: String) {
     YOUTUBE("YouTube"),
     PINTEREST("Pinterest"),
-    FACEBOOK("Facebook")
+    FACEBOOK("Facebook"),
+    INSTAGRAM("Instagram")
 }
 
 enum class MediaKind { IMAGE, VIDEO }
@@ -76,6 +77,11 @@ object SiteDetector {
                 host.endsWith(".fb.com") ||
                 host == "facebook.com" ||
                 host.endsWith(".facebook.com") -> SupportedSite.FACEBOOK
+
+            host == "instagram.com" ||
+                host.endsWith(".instagram.com") ||
+                host == "instagr.am" ||
+                host.endsWith(".instagr.am") -> SupportedSite.INSTAGRAM
 
             else -> null
         }

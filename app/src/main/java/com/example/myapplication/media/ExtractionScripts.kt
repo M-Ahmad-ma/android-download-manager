@@ -241,6 +241,106 @@ internal const val IMAGE_EXTRACTION_JS = """
 })()
 """
 
+internal const val FACEBOOK_TARGET_EXTRACTION_JS = """
+(function() {
+  try {
+    const out = { images: [], videos: [] };
+    const seenImages = {};
+    const seenVideos = {};
+    const decode = (u) => String(u || '').trim()
+      .replace(/&amp;/g, '&')
+      .split('\\/').join('/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\u003d/gi, '=');
+    const isFbCdn = (u) => /fbcdn\.net|fbsbx\.com|cdninstagram\.com/i.test(u);
+    const addImage = (raw) => {
+      let u = decode(raw);
+      if (!u || !/^https?:\/\//i.test(u)) return;
+      if (/rsrc\.php|emoji|sprite|profile_pic|profilepic/i.test(u)) return;
+      if (!isFbCdn(u)) return;
+      const key = u.split('#')[0].split('?')[0];
+      if (seenImages[key]) return;
+      seenImages[key] = true;
+      out.images.push(u);
+    };
+    const addVideo = (raw) => {
+      let u = decode(raw);
+      if (!u || !/^https?:\/\//i.test(u)) return;
+      if (/\.(?:jpg|jpeg|png|webp|gif|svg)(?:$|\?)/i.test(u)) return;
+      if (out.videos.indexOf(u) !== -1) return;
+      const key = u.split('#')[0].split('?')[0];
+      if (seenVideos[key]) return;
+      seenVideos[key] = true;
+      out.videos.push(u);
+    };
+
+    document.querySelectorAll('meta[property="og:image"],meta[property="og:image:secure_url"],meta[name="twitter:image"]').forEach((m) => {
+      if (m.content) addImage(m.content);
+    });
+    document.querySelectorAll('meta[property="og:video"],meta[property="og:video:secure_url"],meta[property="og:video:url"]').forEach((m) => {
+      if (m.content) addVideo(m.content);
+    });
+
+    const root = document.querySelector('div[role="article"]')
+      || document.querySelector('article')
+      || document.querySelector('div[role="main"]')
+      || document.querySelector('main')
+      || document.body;
+    if (root) {
+      const imageCandidates = [];
+      root.querySelectorAll('img').forEach((img) => {
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (w < 200 || h < 200) return;
+        const marker = ((img.getAttribute('alt') || '') + ' ' + (img.getAttribute('aria-label') || '')).toLowerCase();
+        if (marker.indexOf('profile') !== -1 || marker.indexOf('avatar') !== -1) return;
+        const u = img.currentSrc || img.src || img.getAttribute('data-src') || '';
+        if (!u || !isFbCdn(u)) return;
+        imageCandidates.push({ u: u, area: w * h });
+      });
+      imageCandidates.sort((a, b) => b.area - a.area);
+      for (const c of imageCandidates) {
+        if (out.images.length >= 4) break;
+        addImage(c.u);
+      }
+      root.querySelectorAll('video').forEach((v) => {
+        addVideo(v.currentSrc || v.src || '');
+        v.querySelectorAll('source[src], source[data-src]').forEach((s) => {
+          addVideo(s.src || s.getAttribute('data-src') || '');
+        });
+      });
+    }
+
+    if (out.videos.length < 4) {
+      const keyRe = /"(?:playable_url_quality_hd|browser_native_hd_url|hd_src|playable_url|browser_native_sd_url|sd_src|video_url|videoUrl|playback_url)"\s*:\s*"((?:\\.|[^"\\])+)"/g;
+      const scripts = document.querySelectorAll('script');
+      let count = 0;
+      for (const script of scripts) {
+        if (out.videos.length >= 4 || count >= 16) break;
+        const text = script.textContent || '';
+        if (!text || text.length > 1500000) continue;
+        if (!/(playable_url|browser_native|video_url|hd_src|sd_src)/.test(text)) continue;
+        const decoded = decode(text);
+        keyRe.lastIndex = 0;
+        let m;
+        while ((m = keyRe.exec(decoded)) !== null && count < 16) {
+          count++;
+          addVideo(m[1]);
+          if (out.videos.length >= 4) break;
+        }
+      }
+    }
+
+    return JSON.stringify({
+      images: out.videos.length > 0 ? [] : out.images,
+      videos: out.videos
+    });
+  } catch (e) {
+    return JSON.stringify({ images: [], videos: [], error: String(e) });
+  }
+})()
+"""
+
 internal const val VIDEO_EXTRACTION_JS = """
 (function() {
   const host = location.hostname.toLowerCase();

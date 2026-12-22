@@ -58,10 +58,14 @@ object HttpFetcher {
         url: String,
         area: String,
         headers: Map<String, String> = emptyMap(),
-        maxBytes: Int = 4 * 1024 * 1024
+        maxBytes: Int = 4 * 1024 * 1024,
+        useCookies: Boolean = true
     ): Result<HttpTextResponse> = runCatching {
-        AppLog.d(logArea(area), "GET ${redactUrlForLog(url)} headers=[${redactHeadersForLog(headers)}]")
-        val raw = execute(context, url, "GET", headers, null, area, maxBytes)
+        AppLog.d(
+            logArea(area),
+            "GET ${redactUrlForLog(url)} useCookies=$useCookies headers=[${redactHeadersForLog(headers)}]"
+        )
+        val raw = execute(context, url, "GET", headers, null, area, maxBytes, useCookies)
         val body = String(raw.bytes, StandardCharsets.UTF_8)
         HttpTextResponse(
             requestUrl = raw.requestUrl,
@@ -140,7 +144,8 @@ object HttpFetcher {
         headers: Map<String, String>,
         body: ByteArray?,
         area: String,
-        maxBytes: Int
+        maxBytes: Int,
+        useCookies: Boolean = true
     ): RawResponse {
         var currentUrl = normalizeRequestUrl(initialUrl)
         var method = initialMethod
@@ -168,7 +173,7 @@ object HttpFetcher {
                 val merged = linkedMapOf<String, String>()
                 merged.putAll(defaultHeaders)
                 merged.putAll(headers)
-                if (merged.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+                if (useCookies && merged.keys.none { it.equals("Cookie", ignoreCase = true) }) {
                     runCatching { cookieManager.getCookie(currentUrl) }
                         .getOrNull()
                         ?.takeIf { it.isNotBlank() }
@@ -187,7 +192,9 @@ object HttpFetcher {
                 val contentLength = conn.getHeaderField("Content-Length")?.toLongOrNull()
                 val contentRange = conn.getHeaderField("Content-Range")
                 val location = conn.getHeaderField("Location")
-                storeResponseCookies(cookieManager, currentUrl, conn, area)
+                if (useCookies) {
+                    storeResponseCookies(cookieManager, currentUrl, conn, area)
+                }
 
                 if (code in 300..399 && !location.isNullOrBlank()) {
                     val nextUrl = runCatching { URL(URL(currentUrl), location).toString() }

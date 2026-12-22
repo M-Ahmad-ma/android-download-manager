@@ -63,7 +63,7 @@ internal fun handleIncomingIntent(
     }
 }
 
-private fun extractSharedUrl(intent: Intent?): String {
+internal fun extractSharedUrl(intent: Intent?): String {
     if (intent == null) return ""
     val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
     if (sharedText.isNotEmpty()) {

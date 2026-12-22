@@ -61,6 +61,7 @@ import com.example.myapplication.ui.theme.AppSpacing
 import com.example.myapplication.ui.theme.AppTheme
 import com.example.myapplication.download.mediaItemForUrl
 import com.example.myapplication.download.rememberMediaDownloader
+import com.example.myapplication.media.FACEBOOK_TARGET_EXTRACTION_JS
 import com.example.myapplication.media.IMAGE_EXTRACTION_JS
 import com.example.myapplication.media.PAGE_DIAGNOSTICS_JS
 import com.example.myapplication.media.VIDEO_EXTRACTION_JS
@@ -76,6 +77,7 @@ import com.example.myapplication.resolver.ResolveResult
 import com.example.myapplication.resolver.ResolvedPost
 import com.example.myapplication.resolver.SiteResolverRegistry
 import com.example.myapplication.resolver.SupportedSite
+import com.example.myapplication.resolver.resolveFacebookEffectiveUrl
 import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.TAG
 import com.example.myapplication.util.chromeLikeUserAgent
@@ -130,8 +132,11 @@ fun InAppBrowser(
 
     fun isLoginOrChallenge(value: String?): Boolean {
         if (value.isNullOrBlank()) return false
+        val lower = value.lowercase()
         return isInstagramLoginUrl(Uri.parse(value)) ||
-            value.contains("challenge", ignoreCase = true)
+            lower.contains("challenge") ||
+            lower.contains("/login") ||
+            lower.contains("checkpoint")
     }
 
     fun trackPageUrl(value: String?) {
@@ -262,32 +267,48 @@ fun InAppBrowser(
         }
     }
 
-    fun resolveTargetInBrowser(view: WebView, reason: String) {
-        val site = targetSite ?: return
-        if (!resolvingTarget.compareAndSet(false, true)) {
-            AppLog.v(TAG, "[Browser] Target resolve already running; skipping trigger=$reason")
-            return
-        }
-        val pageUrl = view.url ?: currentPageUrl
-        AppLog.i(
-            "Browser",
-            "Targeted resolve trigger=$reason site=${site.displayName} page=${redactUrlForLog(pageUrl)}"
-        )
-        scope.launch {
-            try {
-                when (val result = SiteResolverRegistry.resolve(context, pageUrl)) {
-                    is ResolveResult.Success -> publishResolvedPost(result.post, reason)
-                    is ResolveResult.NeedsLogin -> {
-                        status = "Login required to access this ${site.displayName} post"
-                        AppLog.w("Browser", "Targeted resolve needs login: ${result.reason}")
+    fun extractTargetedDomMedia(view: WebView, site: SupportedSite, reason: String) {
+        if (site != SupportedSite.FACEBOOK) return
+        runCatching {
+            view.evaluateJavascript(FACEBOOK_TARGET_EXTRACTION_JS) { result ->
+                if (result.isNullOrBlank() || result == "null") return@evaluateJavascript
+                try {
+                    val parsed = JSONTokener(result).nextValue()
+                    val rawJson = when (parsed) {
+                        is String -> parsed
+                        is JSONObject -> parsed.toString()
+                        else -> null
                     }
-                    is ResolveResult.Failed -> {
-                        status = "Could not resolve this post: ${result.reason}"
-                        AppLog.w("Browser", "Targeted resolve failed: ${result.reason}")
+                    val json = rawJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        ?: return@evaluateJavascript
+                    val videoArray = json.optJSONArray("videos")
+                    val imageArray = json.optJSONArray("images")
+                    val foundVideos = if (videoArray != null) {
+                        (0 until videoArray.length()).mapNotNull { i ->
+                            normalizeVideoUrl(videoArray.optString(i), allowExtensionless = true)
+                        }
+                    } else emptyList()
+                    val foundImages = if (imageArray != null) {
+                        (0 until imageArray.length()).mapNotNull { i ->
+                            normalizeImageUrl(imageArray.optString(i))
+                        }
+                    } else emptyList()
+                    AppLog.i(
+                        "Browser",
+                        "Targeted DOM extraction [$reason] site=${site.displayName}: " +
+                            "rawVideos=${videoArray?.length() ?: 0} rawImages=${imageArray?.length() ?: 0} " +
+                            "normalizedVideos=${foundVideos.size} normalizedImages=${foundImages.size}"
+                    )
+                    if (foundVideos.isNotEmpty()) {
+                        publishVideos(foundVideos)
+                        status = "Resolved ${foundVideos.size} video(s) from the page"
+                    } else if (foundImages.isNotEmpty()) {
+                        publishImages(foundImages)
+                        status = "Resolved ${foundImages.size} image(s) from the page"
                     }
+                } catch (e: Exception) {
+                    AppLog.w("Browser", "Could not parse targeted DOM extraction result", e)
                 }
-            } finally {
-                resolvingTarget.set(false)
             }
         }
     }
@@ -384,8 +405,53 @@ fun InAppBrowser(
         }
     }
 
+    fun resolveTargetInBrowser(view: WebView, reason: String) {
+        val site = targetSite ?: return
+        if (!resolvingTarget.compareAndSet(false, true)) {
+            AppLog.v(TAG, "[Browser] Target resolve already running; skipping trigger=$reason")
+            return
+        }
+        val rawPageUrl = view.url ?: currentPageUrl
+        val pageUrl = if (site == SupportedSite.FACEBOOK) {
+            resolveFacebookEffectiveUrl(rawPageUrl)
+        } else {
+            rawPageUrl
+        }
+        AppLog.i(
+            "Browser",
+            "Targeted resolve trigger=$reason site=${site.displayName} " +
+                "rawPage=${redactUrlForLog(rawPageUrl)} effective=${redactUrlForLog(pageUrl)}"
+        )
+        scope.launch {
+            try {
+                when (val result = SiteResolverRegistry.resolve(context, pageUrl)) {
+                    is ResolveResult.Success -> publishResolvedPost(result.post, reason)
+                    is ResolveResult.NeedsLogin -> {
+                        status = "Login required to access this ${site.displayName} post"
+                        AppLog.w("Browser", "Targeted resolve needs login: ${result.reason}")
+                        if (!isLoginOrChallenge(rawPageUrl)) {
+                            extractTargetedDomMedia(view, site, reason)
+                        }
+                    }
+                    is ResolveResult.Failed -> {
+                        status = "Could not resolve this post: ${result.reason}"
+                        AppLog.w("Browser", "Targeted resolve failed: ${result.reason}")
+                        if (!isLoginOrChallenge(rawPageUrl)) {
+                            extractTargetedDomMedia(view, site, reason)
+                        }
+                    }
+                }
+            } finally {
+                resolvingTarget.set(false)
+            }
+        }
+    }
+
     fun scanPage(view: WebView, reason: String) {
-        if (targetSite != null) {
+        if (targetSite == SupportedSite.INSTAGRAM) {
+            AppLog.i("Browser", "Generic Instagram-scoped scan trigger=$reason")
+            extractMedia(view)
+        } else if (targetSite != null) {
             resolveTargetInBrowser(view, reason)
         } else {
             AppLog.d("Browser", "Generic media scan trigger=$reason")
@@ -828,8 +894,10 @@ fun InAppBrowser(
                                 updateNavState(view)
                                 if (targetSite != null) {
                                     // Targeted mode retries the site resolver using fresh WebView
-                                    // cookies after login instead of scraping the whole page.
-                                    resolveTargetInBrowser(view, "pageFinished")
+                                    // cookies after login. Instagram posts are scanned with the
+                                    // article-scoped generic extraction that already filters
+                                    // profile pictures/thumbnails.
+                                    scanPage(view, "pageFinished")
                                 } else {
                                     // Run once immediately, then again after JS/lazy images settle.
                                     scanPage(view, "pageFinished")
@@ -847,7 +915,7 @@ fun InAppBrowser(
                                     delay(1_500)
                                     if (targetSite != null) {
                                         // Single delayed retry for late client-side URL changes.
-                                        resolveTargetInBrowser(view, "pageFinished+1.5s")
+                                        scanPage(view, "pageFinished+1.5s")
                                         return@launch
                                     }
                                     scanPage(view, "pageFinished+1.5s")

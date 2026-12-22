@@ -479,6 +479,7 @@ fun CheckingScreen(
                 SupportedSite.YOUTUBE -> "Resolving YouTube video"
                 SupportedSite.PINTEREST -> "Resolving Pinterest pin"
                 SupportedSite.FACEBOOK -> "Resolving Facebook post"
+                SupportedSite.INSTAGRAM -> "Resolving Instagram post"
                 null -> "Checking your link"
             },
             message = when (site) {

@@ -49,15 +49,35 @@ internal fun queryParameter(rawQuery: String?, name: String): String? {
     }
 }
 
-internal fun decodeHtmlEntities(value: String): String = value
-    .replace("&amp;", "&")
-    .replace("&quot;", "\"")
-    .replace("&#39;", "'")
-    .replace("&#x27;", "'")
-    .replace("&#x2F;", "/")
-    .replace("&#x2f;", "/")
-    .replace("&lt;", "<")
-    .replace("&gt;", ">")
+private val NUMERIC_HTML_ENTITY_REGEX = Regex("&#(x?[0-9A-Fa-f]+);")
+
+internal fun decodeHtmlEntities(value: String): String {
+    val basic = value
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#x2F;", "/")
+        .replace("&#x2f;", "/")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+    if (!basic.contains("&#")) return basic
+    return NUMERIC_HTML_ENTITY_REGEX.replace(basic) { match ->
+        val token = match.groupValues[1]
+        val codePoint = if (token.startsWith("x", ignoreCase = true)) {
+            token.drop(1).toIntOrNull(16)
+        } else {
+            token.toIntOrNull()
+        }
+        if (codePoint != null && codePoint > 0 && codePoint <= 0x10FFFF &&
+            codePoint !in 0xD800..0xDFFF
+        ) {
+            String(Character.toChars(codePoint))
+        } else {
+            match.value
+        }
+    }
+}
 
 /** Decodes JavaScript/JSON string escapes present in embedded page state. */
 internal fun decodeEscapes(raw: String): String {

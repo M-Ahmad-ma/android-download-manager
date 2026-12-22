@@ -3,6 +3,7 @@ package com.example.myapplication.resolver
 import android.content.Context
 import android.net.Uri
 import com.example.myapplication.util.AppLog
+import com.example.myapplication.util.chromeLikeUserAgent
 import com.example.myapplication.util.redactUrlForLog
 
 private const val AREA_FB = "Resolve:Facebook"
@@ -36,8 +37,49 @@ private fun unwrapFacebookRedirect(url: String): String {
     return current
 }
 
+internal fun resolveFacebookEffectiveUrl(rawUrl: String): String {
+    var current = unwrapFacebookRedirect(normalizeHttpUrl(rawUrl) ?: rawUrl)
+    repeat(5) {
+        val parsed = parseSimpleUrl(current) ?: return current
+        val next = queryParameter(parsed.rawQuery, "next")
+            ?.let { normalizeHttpUrl(it) }
+            ?: return current
+        if (next == current) return current
+        val nextParsed = parseSimpleUrl(next) ?: return current
+        val nextPath = nextParsed.path
+        val keepParams = setOf("v", "fbid", "story_fbid", "id", "set", "mibextid")
+        val cleanQuery = nextParsed.rawQuery
+            ?.split('&')
+            ?.filter { part ->
+                val key = part.substringBefore('=').lowercase()
+                key in keepParams
+            }
+            ?.joinToString("&")
+            .orEmpty()
+        // The login redirect reveals the canonical post URL. Normalise it back to
+        // www.facebook.com and strip tracking/share query params.
+        val canonical = buildString {
+            append("https://www.facebook.com")
+            append(if (nextPath.startsWith("/")) nextPath else "/$nextPath")
+            if (cleanQuery.isNotBlank()) append("?").append(cleanQuery)
+        }
+        AppLog.i(
+            AREA_FB,
+            "Unwrapped Facebook login/redirect target -> ${redactUrlForLog(canonical)}"
+        )
+        current = canonical
+        if (!nextPath.contains("/login", ignoreCase = true) &&
+            !nextPath.contains("/share/", ignoreCase = true) &&
+            !nextPath.contains("unified/login", ignoreCase = true)
+        ) {
+            return current
+        }
+    }
+    return current
+}
+
 fun parseFacebookTarget(rawUrl: String): FacebookTarget? {
-    val normalized = unwrapFacebookRedirect(normalizeHttpUrl(rawUrl) ?: rawUrl)
+    val normalized = resolveFacebookEffectiveUrl(rawUrl)
     val parsed = parseSimpleUrl(normalized) ?: return null
     val host = parsed.host
     val isFacebook = host == "fb.watch" || host == "fb.me" || host == "fb.com" ||
@@ -311,8 +353,11 @@ object FacebookResolver {
                 "contextToken=${target.contextToken ?: "?"}"
         )
 
-        if (target.kind == FacebookTargetKind.VIDEO) {
-            when (
+        var ytDlpAttempted = false
+        fun tryYtDlp(reason: String): ResolveResult.Success? {
+            if (ytDlpAttempted) return null
+            ytDlpAttempted = true
+            return when (
                 val ytDlp = YtDlpVideoResolver.resolve(
                     context = context,
                     sourceUrl = target.url,
@@ -322,36 +367,73 @@ object FacebookResolver {
                 is YtDlpResolveOutcome.Success -> {
                     AppLog.i(
                         AREA_FB,
-                        "Resolved Facebook video via yt-dlp: ${ytDlp.post.media.size} option(s)"
+                        "Resolved Facebook media via yt-dlp ($reason): ${ytDlp.post.media.size} option(s)"
                     )
-                    return ResolveResult.Success(ytDlp.post)
+                    ResolveResult.Success(ytDlp.post)
                 }
                 is YtDlpResolveOutcome.Failure -> {
                     AppLog.w(
                         AREA_FB,
-                        "yt-dlp Facebook video extraction failed (${ytDlp.reason}); " +
-                            "falling back to page extraction"
+                        "yt-dlp Facebook extraction failed ($reason): ${ytDlp.reason}"
                     )
+                    null
                 }
             }
         }
 
-        val attemptUrls = buildFacebookAttemptUrls(target.url)
+        if (target.kind == FacebookTargetKind.VIDEO) {
+            tryYtDlp("video link")?.let { return it }
+        }
+
+        val baseAttemptUrls = buildFacebookAttemptUrls(target.url)
+        val attemptSpecs = mutableListOf<Pair<String, Boolean>>()
+        attemptSpecs += target.url to false
+        attemptSpecs += target.url to true
+        baseAttemptUrls.forEach { candidate ->
+            if (candidate != target.url) {
+                attemptSpecs += candidate to false
+                attemptSpecs += candidate to true
+            }
+        }
+        val seenAttempts = mutableSetOf<Pair<String, Boolean>>()
+        val attempts = attemptSpecs.filter { seenAttempts.add(it) }.take(8)
         var lastResponse: HttpTextResponse? = null
         var sawLoginWall = false
+        var sawAccessBlock = false
         var lastReason = "No media candidates found"
         var mediaFound: Pair<List<ResolvedMediaItem>, HttpTextResponse>? = null
 
-        for ((attemptIndex, attemptUrl) in attemptUrls.withIndex()) {
-            AppLog.i(AREA_FB, "Fetch attempt ${attemptIndex + 1}/${attemptUrls.size}: ${redactUrlForLog(attemptUrl)}")
+        for ((attemptIndex, attempt) in attempts.withIndex()) {
+            val (attemptUrl, useCookies) = attempt
+            AppLog.i(
+                AREA_FB,
+                "Fetch attempt ${attemptIndex + 1}/${attempts.size}: ${redactUrlForLog(attemptUrl)} " +
+                    "useCookies=$useCookies"
+            )
+            val userAgent = chromeLikeUserAgent(context)
+            val chromeMajor = Regex("Chrome/(\\d+)").find(userAgent)?.groupValues?.getOrNull(1) ?: "131"
+            // Facebook returns a bare HTTP 400 error page unless the request looks like
+            // a real browser navigation (client hints + Sec-Fetch headers).
+            val fbHeaders = mapOf(
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9," +
+                    "image/avif,image/webp,image/apng,*/*;q=0.8," +
+                    "application/signed-exchange;v=b3;q=0.7",
+                "Upgrade-Insecure-Requests" to "1",
+                "sec-ch-ua" to "\"Chromium\";v=\"$chromeMajor\", \"Not_A Brand\";v=\"24\"",
+                "sec-ch-ua-mobile" to "?1",
+                "sec-ch-ua-platform" to "\"Android\"",
+                "Sec-Fetch-Dest" to "document",
+                "Sec-Fetch-Mode" to "navigate",
+                "Sec-Fetch-Site" to "none",
+                "Sec-Fetch-User" to "?1"
+            )
             val response = HttpFetcher.fetchText(
                 context,
                 attemptUrl,
                 AREA_FB,
-                headers = mapOf(
-                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-                ),
-                maxBytes = 6 * 1024 * 1024
+                headers = fbHeaders,
+                maxBytes = 6 * 1024 * 1024,
+                useCookies = useCookies
             ).getOrNull()
             if (response == null) {
                 lastReason = "Network error while fetching Facebook page"
@@ -367,7 +449,8 @@ object FacebookResolver {
             )
             AppLog.d(
                 AREA_FB,
-                "Meta tags: og:title=\"${meta.firstMeta("og:title") ?: "?"}\" " +
+                "Meta tags: og:type=\"${meta.firstMeta("og:type") ?: "?"}\" " +
+                    "og:title=\"${meta.firstMeta("og:title") ?: "?"}\" " +
                     "og:url=${redactUrlForLog(meta.firstMeta("og:url") ?: "?")} " +
                     "og:image=${redactUrlForLog(meta.firstMeta("og:image") ?: "?")} " +
                     "og:video=${redactUrlForLog(meta.firstMeta("og:video", "og:video:secure_url") ?: "?")}"
@@ -384,6 +467,9 @@ object FacebookResolver {
                 continue
             }
             if (response.status !in 200..299) {
+                if (response.status in listOf(400, 401, 403, 429)) {
+                    sawAccessBlock = true
+                }
                 lastReason = "Facebook returned HTTP ${response.status}"
                 AppLog.w(AREA_FB, lastReason)
                 continue
@@ -474,13 +560,12 @@ object FacebookResolver {
                 FacebookTargetKind.VIDEO -> resolveVideos()
                 FacebookTargetKind.PHOTO -> resolveImages()
                 FacebookTargetKind.UNKNOWN -> {
-                    val metaHasVideo = meta.firstMeta("og:video:secure_url", "og:video:url", "og:video") != null ||
-                        meta.firstMeta("og:type")?.contains("video", ignoreCase = true) == true
-                    if (metaHasVideo) {
-                        resolveVideos()
-                    } else {
-                        resolveImages()
-                    }
+                    val metaHasVideo = meta.firstMeta("og:type")?.contains("video", ignoreCase = true) == true
+                    val htmlHasVideo = html.contains("playable_url", ignoreCase = true) ||
+                        html.contains("browser_native_hd_url", ignoreCase = true) ||
+                        html.contains("browser_native_sd_url", ignoreCase = true)
+                    val videos = if (metaHasVideo || htmlHasVideo) resolveVideos() else emptyList()
+                    if (videos.isNotEmpty()) videos else resolveImages()
                 }
             }
             if (verifiedMedia.isNotEmpty()) {
@@ -521,12 +606,16 @@ object FacebookResolver {
             )
         }
 
+        if (mediaFound == null && target.kind != FacebookTargetKind.PHOTO) {
+            tryYtDlp("fallback after page extraction")?.let { return it }
+        }
+
         val fallbackUrl = lastResponse?.finalUrl?.takeIf { it.isNotBlank() } ?: target.url
-        return if (sawLoginWall) {
+        return if (sawLoginWall || sawAccessBlock) {
             ResolveResult.NeedsLogin(
                 SupportedSite.FACEBOOK,
                 fallbackUrl,
-                "Facebook requires login or checkpoint verification ($lastReason)"
+                "Facebook needs a logged-in session or the share link could not be opened directly ($lastReason)"
             )
         } else {
             ResolveResult.Failed(SupportedSite.FACEBOOK, fallbackUrl, lastReason)
