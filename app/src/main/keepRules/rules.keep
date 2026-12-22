@@ -4,6 +4,15 @@
 # For more details, see
 #   https://d.android.com/r/tools/r8/keep-rules
 
+# Keep annotation/signature metadata needed by Jackson's reflection-based binding.
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+
+# yt-dlp parses --dump-json output into these model classes with Jackson.
+-keep class com.yausername.youtubedl_android.mapper.** { *; }
+
+# Jackson databind ships optional integrations that may not be present.
+-dontwarn com.fasterxml.jackson.**
+
 # If your project uses WebView with JS, uncomment the following
 # and specify the fully qualified class name to the JavaScript interface
 # class:

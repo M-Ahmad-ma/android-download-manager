@@ -1,6 +1,16 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
 }
 
 android {
@@ -35,10 +45,37 @@ android {
         }
     }
 
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                val storeFilePath = keystoreProperties.getProperty("storeFile")
+                    ?: error("keystore.properties is missing storeFile")
+                val storePasswordValue = keystoreProperties.getProperty("storePassword")
+                    ?: error("keystore.properties is missing storePassword")
+                val keyAliasValue = keystoreProperties.getProperty("keyAlias")
+                    ?: error("keystore.properties is missing keyAlias")
+                val keyPasswordValue = keystoreProperties.getProperty("keyPassword")
+                    ?: error("keystore.properties is missing keyPassword")
+
+                storeFile = rootProject.file(storeFilePath)
+                storePassword = storePasswordValue
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
+            isDebuggable = false
+            signingConfig = signingConfigs.findByName("release")
             optimization {
-                enable = false
+                // Enables R8 code shrinking/optimization and resource optimization.
+                // Keep rules live in app/src/main/keepRules/rules.keep.
+                enable = true
             }
         }
     }

@@ -771,6 +771,8 @@ Signed query parameters, cookies, and authorization headers are redacted in logs
 
 ## Build and Run (from project root)
 
+### Debug
+
 ```bash
 ./gradlew :app:assembleDebug
 ```
@@ -780,5 +782,40 @@ APK output:
 ```text
 app/build/outputs/apk/debug/app-debug.apk
 ```
+
+### Release
+
+Release signing is configured from `keystore.properties` in the project root (ignored by Git):
+
+```properties
+storeFile=postsaver-release.jks
+storePassword=...
+keyAlias=postsaver
+keyPassword=...
+```
+
+The local `postsaver-release.jks` keystore is also ignored by Git — back it up securely and keep the passwords safe; losing it prevents updating an already-published app.
+
+Build the signed release APK with:
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+APK output:
+
+```text
+app/build/outputs/apk/release/app-release.apk
+```
+
+Release builds enable R8 code/resource optimization (`optimization { enable = true }`) with custom keep rules in `app/src/main/keepRules/rules.keep`. To recreate the keystore on another machine:
+
+```bash
+keytool -genkeypair -v -keystore postsaver-release.jks -storetype PKCS12 \
+  -alias postsaver -keyalg RSA -keysize 2048 -validity 10000 \
+  -dname "CN=PostSaver, OU=Mobile, O=PostSaver, L=Unknown, ST=Unknown, C=US"
+```
+
+Then create `keystore.properties` with matching values.
 
 Typical requirements: Android SDK configured in `local.properties`, JDK 11-compatible toolchain, Android minSdk 24 / targetSdk 36.
