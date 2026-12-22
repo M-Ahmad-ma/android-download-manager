@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.R
 import com.example.myapplication.media.isStreamUrl
 import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
@@ -186,7 +187,8 @@ internal fun MediaPanel(
                             title = "No images found",
                             message = "Open a page or tap Scan again. Thumbnails, ads and profile pictures are filtered out.",
                             actionLabel = "Scan page",
-                            onAction = onScan
+                            onAction = onScan,
+                            animationRes = R.raw.anim_mascot_waiting
                         )
                     } else {
                         val selectedList = images.filter { it in selectedImages }
@@ -259,7 +261,8 @@ internal fun MediaPanel(
                             title = "No videos found",
                             message = "Open a reel or video post, then tap Scan again.",
                             actionLabel = "Scan page",
-                            onAction = onScan
+                            onAction = onScan,
+                            animationRes = R.raw.anim_mascot_waiting
                         )
                     } else {
                         val downloadableVideos = videos.filterNot { isStreamUrl(it) }

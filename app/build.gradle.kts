@@ -64,6 +64,7 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     implementation("androidx.webkit:webkit:1.18.0")
+    implementation("com.airbnb.android:lottie-compose:6.7.1")
 
     // Bundled yt-dlp + Python runtime and ffmpeg for robust video extraction/muxing.
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")

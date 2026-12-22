@@ -1,11 +1,5 @@
 package com.example.myapplication.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,19 +18,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.airbnb.lottie.compose.LottieConstants
+import com.example.myapplication.R
 import com.example.myapplication.resolver.SupportedSite
 import com.example.myapplication.ui.theme.AppShapes
 import com.example.myapplication.ui.theme.AppSpacing
@@ -50,13 +40,6 @@ fun LoadingState(
     platform: SupportedSite? = null
 ) {
     val colors = AppTheme.colors
-    val transition = rememberInfiniteTransition(label = "postSaverLoading")
-    val rotation by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
-        label = "loaderRotation"
-    )
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -66,33 +49,18 @@ fun LoadingState(
     ) {
         Box(
             modifier = Modifier
-                .size(72.dp)
+                .size(132.dp)
                 .clip(CircleShape)
                 .background(colors.surface),
             contentAlignment = Alignment.Center
         ) {
-            Canvas(modifier = Modifier.size(56.dp)) {
-                val stroke = 4.dp.toPx()
-                drawCircle(
-                    color = colors.primaryContainer,
-                    radius = size.minDimension / 2f - stroke / 2f,
-                    style = Stroke(stroke)
-                )
-                rotate(rotation, pivot = Offset(size.width / 2f, size.height / 2f)) {
-                    drawArc(
-                        color = colors.primary,
-                        startAngle = -90f,
-                        sweepAngle = 105f,
-                        useCenter = false,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                }
-            }
-            AppIconView(
-                icon = AppIcon.Link,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = colors.primary
+            LottieFeedback(
+                animationRes = R.raw.anim_link_dispatch,
+                modifier = Modifier.size(126.dp),
+                contentDescription = "Resolving link",
+                iterations = LottieConstants.IterateForever,
+                fallbackIcon = AppIcon.Link,
+                fallbackTint = colors.primary
             )
         }
         if (platform != null) {
@@ -125,7 +93,8 @@ fun EmptyState(
     message: String,
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
+    onAction: (() -> Unit)? = null,
+    animationRes: Int? = null
 ) {
     val colors = AppTheme.colors
     Column(
@@ -134,19 +103,30 @@ fun EmptyState(
             .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.xl),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(AppShapes.card))
-                .background(colors.surfaceSecondary),
-            contentAlignment = Alignment.Center
-        ) {
-            AppIconView(
-                icon = icon,
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = colors.textSecondary
+        if (animationRes != null) {
+            LottieFeedback(
+                animationRes = animationRes,
+                modifier = Modifier.size(132.dp),
+                contentDescription = title,
+                iterations = LottieConstants.IterateForever,
+                fallbackIcon = icon,
+                fallbackTint = colors.textSecondary
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(AppShapes.card))
+                    .background(colors.surfaceSecondary),
+                contentAlignment = Alignment.Center
+            ) {
+                AppIconView(
+                    icon = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    tint = colors.textSecondary
+                )
+            }
         }
         Spacer(Modifier.height(AppSpacing.sm))
         Text(
@@ -367,19 +347,31 @@ fun DownloadProgressCard(
     ) {
         Column(modifier = Modifier.padding(AppSpacing.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface.copy(alpha = 0.72f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AppIconView(
-                        icon = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(19.dp),
-                        tint = accent
+                if (info.phase == DownloadPhase.SUCCESS) {
+                    LottieFeedback(
+                        animationRes = R.raw.anim_download_success,
+                        modifier = Modifier.size(42.dp),
+                        contentDescription = "Download complete",
+                        iterations = 1,
+                        restartKey = status,
+                        fallbackIcon = AppIcon.CheckCircle,
+                        fallbackTint = colors.success
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface.copy(alpha = 0.72f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AppIconView(
+                            icon = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp),
+                            tint = accent
+                        )
+                    }
                 }
                 Spacer(Modifier.width(AppSpacing.sm))
                 Column(modifier = Modifier.weight(1f)) {
