@@ -4,19 +4,30 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,7 +39,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -38,6 +54,20 @@ import com.example.myapplication.resolver.ResolveResult
 import com.example.myapplication.resolver.SiteDetector
 import com.example.myapplication.resolver.SiteResolverRegistry
 import com.example.myapplication.resolver.SupportedSite
+import com.example.myapplication.ui.components.AppIcon
+import com.example.myapplication.ui.components.AppIconView
+import com.example.myapplication.ui.components.BrandMark
+import com.example.myapplication.ui.components.LoadingState
+import com.example.myapplication.ui.components.PlatformBadge
+import com.example.myapplication.ui.components.PostSaverTextField
+import com.example.myapplication.ui.components.PrimaryButton
+import com.example.myapplication.ui.components.SmallIconButton
+import com.example.myapplication.ui.components.StatusBadge
+import com.example.myapplication.ui.components.StatusTone
+import com.example.myapplication.ui.components.SurfaceCard
+import com.example.myapplication.ui.theme.AppShapes
+import com.example.myapplication.ui.theme.AppSpacing
+import com.example.myapplication.ui.theme.AppTheme
 import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.cleanUserInputUrl
 import com.example.myapplication.util.extractUrlFromText
@@ -48,7 +78,12 @@ import kotlinx.coroutines.delay
 
 private sealed interface UrlUiState {
     data object Start : UrlUiState
-    data class Checking(val message: String) : UrlUiState
+    data class Checking(
+        val site: SupportedSite?,
+        val url: String,
+        val message: String
+    ) : UrlUiState
+
     data class Resolved(val post: ResolvedPost) : UrlUiState
     data class Browser(
         val url: String,
@@ -84,13 +119,13 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
         )
         pendingUrl = normalized
         screen = UrlUiState.Checking(
-            if (site != null) "Resolving ${site.displayName} link…" else "Opening link…"
+            site = site,
+            url = normalized,
+            message = if (site != null) "Resolving ${site.displayName} link…" else "Checking link…"
         )
         requestId++
     }
 
-    // Handles links sent from other apps via the Android share sheet. The request id
-    // also re-triggers when the same link is shared again while the app is open.
     LaunchedEffect(initialRequestId, initialUrl) {
         if (initialUrl.isNotBlank()) {
             openLink(initialUrl)
@@ -157,36 +192,49 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
         }
     }
 
-    when (val current = screen) {
-        is UrlUiState.Start -> StartScreen(onOpen = { openLink(it) })
-        is UrlUiState.Checking -> CheckingScreen(message = current.message)
-        is UrlUiState.Resolved -> key(current.post.canonicalUrl) {
-            ResolvedMediaScreen(
-                post = current.post,
-                onExit = { goHome() },
-                onOpenBrowser = { browserUrl ->
-                    screen = UrlUiState.Browser(
-                        url = browserUrl,
-                        targetSite = current.post.site,
-                        notice = null
-                    )
-                }
-            )
-        }
-        is UrlUiState.Browser -> key(current) {
-            InAppBrowser(
+    AnimatedContent(
+        targetState = screen,
+        transitionSpec = {
+            (fadeIn(tween(220)) + slideInVertically(tween(220)) { fullHeight -> fullHeight / 32 })
+                .togetherWith(fadeOut(tween(140)))
+        },
+        label = "PostSaverScreenTransition"
+    ) { current ->
+        when (current) {
+            is UrlUiState.Start -> StartScreen(onOpen = { openLink(it) })
+            is UrlUiState.Checking -> CheckingScreen(
+                site = current.site,
                 url = current.url,
-                targetSite = current.targetSite,
-                initialNotice = current.notice,
-                onExit = { goHome() },
-                onOpenUrl = { newUrl -> openLink(newUrl) }
+                message = current.message
             )
-        }
-        is UrlUiState.File -> key(current.url) {
-            DownloadScreen(
-                initialUrl = current.url,
-                onExit = { goHome() }
-            )
+            is UrlUiState.Resolved -> key(current.post.canonicalUrl) {
+                ResolvedMediaScreen(
+                    post = current.post,
+                    onExit = { goHome() },
+                    onOpenBrowser = { browserUrl ->
+                        screen = UrlUiState.Browser(
+                            url = browserUrl,
+                            targetSite = current.post.site,
+                            notice = null
+                        )
+                    }
+                )
+            }
+            is UrlUiState.Browser -> key(current) {
+                InAppBrowser(
+                    url = current.url,
+                    targetSite = current.targetSite,
+                    initialNotice = current.notice,
+                    onExit = { goHome() },
+                    onOpenUrl = { newUrl -> openLink(newUrl) }
+                )
+            }
+            is UrlUiState.File -> key(current.url) {
+                DownloadScreen(
+                    initialUrl = current.url,
+                    onExit = { goHome() }
+                )
+            }
         }
     }
 }
@@ -207,7 +255,9 @@ private fun readClipboardUrl(context: Context): String? {
 @Composable
 fun StartScreen(onOpen: (String) -> Unit) {
     val context = LocalContext.current
-    // Always starts empty so pasting a new link never appends to an old URL.
+    val colors = AppTheme.colors
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var text by remember { mutableStateOf("") }
     var lastAutoFilledUrl by remember { mutableStateOf("") }
 
@@ -230,17 +280,13 @@ fun StartScreen(onOpen: (String) -> Unit) {
     DisposableEffect(lifecycleOwner) {
         val handler = Handler(Looper.getMainLooper())
         val readRunnable = Runnable { autoFillFromClipboard() }
-        // Android 10+ can reject clipboard reads until the activity window has focus,
-        // so retry shortly after resume.
         fun scheduleClipboardRead() {
             handler.removeCallbacks(readRunnable)
             handler.postDelayed(readRunnable, 250)
         }
         if (lifecycleOwner == null) {
             scheduleClipboardRead()
-            onDispose {
-                handler.removeCallbacks(readRunnable)
-            }
+            onDispose { handler.removeCallbacks(readRunnable) }
         } else {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
@@ -258,64 +304,196 @@ fun StartScreen(onOpen: (String) -> Unit) {
         }
     }
 
+    fun submit() {
+        if (text.isBlank()) return
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        onOpen(text)
+    }
+
+    val isAutoFilled = text.isNotBlank() && text == lastAutoFilledUrl
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = AppSpacing.screenHorizontal)
     ) {
+        Spacer(Modifier.height(AppSpacing.xl))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BrandMark(size = 42.dp)
+            Spacer(Modifier.width(AppSpacing.sm))
+            Column {
+                Text(
+                    text = "PostSaver",
+                    style = AppTheme.typography.headlineSmall,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "MEDIA STUDIO",
+                    style = AppTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        Spacer(Modifier.height(AppSpacing.xxxl))
         Text(
-            text = "PostSaver",
-            style = MaterialTheme.typography.headlineMedium
+            text = "Save media\nfrom any link.",
+            style = AppTheme.typography.displayLarge,
+            color = colors.textPrimary
         )
+        Spacer(Modifier.height(AppSpacing.sm))
         Text(
             text = "Paste a link from YouTube, Pinterest, Facebook, Instagram, TikTok, X, " +
-                "Reddit or any website. Supported links resolve directly to the post's media; " +
-                "other sites open in the built-in browser.",
-            modifier = Modifier.padding(top = 8.dp, bottom = 20.dp)
+                "Reddit or any website. Supported links resolve straight to the post's media.",
+            style = AppTheme.typography.bodyLarge,
+            color = colors.textSecondary
         )
-        TextField(
-            value = text,
-            onValueChange = { text = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            placeholder = { Text("https://...") }
+
+        Spacer(Modifier.height(AppSpacing.xl))
+        SurfaceCard(
+            shape = RoundedCornerShape(AppShapes.largeContainer),
+            contentPadding = PaddingValues(AppSpacing.md)
+        ) {
+            Text(
+                text = "PASTE A LINK",
+                style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+                color = colors.textSecondary
+            )
+            Spacer(Modifier.height(AppSpacing.xs))
+            PostSaverTextField(
+                value = text,
+                onValueChange = { newValue ->
+                    text = newValue
+                    if (newValue != lastAutoFilledUrl) {
+                        lastAutoFilledUrl = if (newValue.isBlank()) "" else lastAutoFilledUrl
+                    }
+                },
+                placeholder = "Paste a video or image link",
+                leadingIcon = AppIcon.Link,
+                trailingContent = {
+                    if (text.isNotBlank()) {
+                        SmallIconButton(
+                            icon = AppIcon.Close,
+                            contentDescription = "Clear link",
+                            onClick = {
+                                text = ""
+                                lastAutoFilledUrl = ""
+                            },
+                            backgroundColor = colors.surfaceSecondary
+                        )
+                    } else {
+                        SmallIconButton(
+                            icon = AppIcon.Paste,
+                            contentDescription = "Paste from clipboard",
+                            onClick = { autoFillFromClipboard() },
+                            tint = colors.primary,
+                            backgroundColor = colors.surfaceSecondary
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go
+                ),
+                keyboardActions = KeyboardActions(onGo = { submit() })
+            )
+            if (isAutoFilled) {
+                Spacer(Modifier.height(AppSpacing.sm))
+                StatusBadge(
+                    text = "Filled from clipboard",
+                    tone = StatusTone.PRIMARY,
+                    icon = AppIcon.Paste
+                )
+            }
+            Spacer(Modifier.height(AppSpacing.md))
+            PrimaryButton(
+                text = "Open Link",
+                onClick = { submit() },
+                enabled = text.isNotBlank(),
+                icon = AppIcon.ArrowForward
+            )
+        }
+
+        Spacer(Modifier.height(AppSpacing.xl))
+        Text(
+            text = "SUPPORTED PLATFORMS",
+            style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+            color = colors.textSecondary
         )
+        Spacer(Modifier.height(AppSpacing.xs))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
         ) {
-            Button(
-                onClick = { onOpen(text) },
-                enabled = text.isNotBlank(),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Open Link")
-            }
-            if (text.isNotBlank()) {
-                TextButton(onClick = { text = "" }) {
-                    Text("Clear")
-                }
-            }
+            PlatformBadge(site = SupportedSite.YOUTUBE)
+            PlatformBadge(site = SupportedSite.PINTEREST)
+            PlatformBadge(site = SupportedSite.FACEBOOK)
         }
+        Spacer(Modifier.height(AppSpacing.xs))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AppIconView(
+                icon = AppIcon.Globe,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = colors.textSecondary
+            )
+            Spacer(Modifier.width(AppSpacing.xxs))
+            Text(
+                text = "Other websites open in the built-in browser with media discovery.",
+                style = AppTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+        }
+        Spacer(Modifier.height(AppSpacing.xxl))
     }
 }
 
 @Composable
-fun CheckingScreen(message: String = "Opening link…") {
+fun CheckingScreen(
+    site: SupportedSite? = null,
+    url: String = "",
+    message: String = "Opening link…"
+) {
+    val colors = AppTheme.colors
+    val host = remember(url) {
+        runCatching { android.net.Uri.parse(url).host?.removePrefix("www.") }
+            .getOrNull()
+            .orEmpty()
+    }
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = AppSpacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        CircularProgressIndicator()
-        Text(
-            text = message,
-            modifier = Modifier.padding(top = 12.dp)
+        LoadingState(
+            title = when (site) {
+                SupportedSite.YOUTUBE -> "Resolving YouTube video"
+                SupportedSite.PINTEREST -> "Resolving Pinterest pin"
+                SupportedSite.FACEBOOK -> "Resolving Facebook post"
+                null -> "Checking your link"
+            },
+            message = when (site) {
+                null -> "Inspecting the link and choosing the best way to save it."
+                else -> "Finding the original media and available formats. This can take a moment."
+            },
+            platform = site
         )
+        if (host.isNotBlank()) {
+            Spacer(Modifier.height(AppSpacing.md))
+            Text(
+                text = host,
+                style = AppTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+        }
     }
 }

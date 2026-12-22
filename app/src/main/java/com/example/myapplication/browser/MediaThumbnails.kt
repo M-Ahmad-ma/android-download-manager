@@ -6,16 +6,20 @@ import android.graphics.BitmapFactory
 import android.util.Log
 import android.util.LruCache
 import android.webkit.CookieManager
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +35,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.ui.components.AppIcon
+import com.example.myapplication.ui.components.AppIconView
+import com.example.myapplication.ui.theme.AppShapes
+import com.example.myapplication.ui.theme.AppTheme
 import com.example.myapplication.util.TAG
 import com.example.myapplication.util.chromeLikeUserAgent
 import com.example.myapplication.util.normalizePageUrl
@@ -112,7 +120,9 @@ fun RemoteThumbnail(
     pageUrl: String,
     modifier: Modifier = Modifier,
     useImageAspectRatio: Boolean = false,
-    onImageSize: ((Int, Int) -> Unit)? = null
+    onImageSize: ((Int, Int) -> Unit)? = null,
+    shape: RoundedCornerShape = RoundedCornerShape(AppShapes.thumbnail),
+    contentDescription: String = "Image preview"
 ) {
     val context = LocalContext.current
     val currentOnImageSize by rememberUpdatedState(onImageSize)
@@ -157,29 +167,63 @@ fun RemoteThumbnail(
         modifier
     }
 
+    val colors = AppTheme.colors
     Box(
         modifier = boxModifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .clip(shape)
+            .background(colors.mediaSurface),
         contentAlignment = Alignment.Center
     ) {
         val bmp = bitmap
-        when {
-            bmp != null -> Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = "Image preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            !attempted -> CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                strokeWidth = 2.dp
-            )
-            else -> Text(
-                text = "No preview",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        val state = when {
+            bmp != null -> "loaded"
+            !attempted -> "loading"
+            else -> "error"
+        }
+        Crossfade(targetState = state, animationSpec = tween(180), label = "thumbnailState") { current ->
+            when (current) {
+                "loaded" -> {
+                    val loaded = bitmap
+                    if (loaded != null) {
+                        Image(
+                            bitmap = loaded.asImageBitmap(),
+                            contentDescription = contentDescription,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                "loading" -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.primary
+                    )
+                }
+                else -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    AppIconView(
+                        icon = AppIcon.Image,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = colors.mediaTextSecondary
+                    )
+                    Text(
+                        text = "No preview",
+                        style = AppTheme.typography.labelSmall,
+                        color = colors.mediaTextSecondary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
         }
     }
 }

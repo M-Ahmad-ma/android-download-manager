@@ -16,16 +16,22 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -43,9 +49,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.myapplication.ui.components.*
+import com.example.myapplication.ui.theme.AppShapes
+import com.example.myapplication.ui.theme.AppSpacing
+import com.example.myapplication.ui.theme.AppTheme
 import com.example.myapplication.download.mediaItemForUrl
 import com.example.myapplication.download.rememberMediaDownloader
 import com.example.myapplication.media.IMAGE_EXTRACTION_JS
@@ -443,70 +456,92 @@ fun InAppBrowser(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Browser address bar + progress.
-        Surface(tonalElevation = 2.dp) {
+    val colors = AppTheme.colors
+    Column(modifier = Modifier.fillMaxSize().background(colors.background)) {
+        // Minimal browser address bar + progress.
+        Surface(
+            color = colors.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onExit) {
-                        Text("Home")
-                    }
-                    TextField(
+                    IconActionButton(
+                        icon = AppIcon.Home,
+                        contentDescription = "Back to home",
+                        onClick = onExit,
+                        showBorder = false,
+                        containerColor = colors.surfaceSecondary,
+                        tint = colors.textPrimary
+                    )
+                    Spacer(Modifier.width(AppSpacing.xs))
+                    PostSaverTextField(
                         value = addressText,
                         onValueChange = { addressText = it },
                         modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        shape = RoundedCornerShape(20.dp),
-                        placeholder = { Text("Paste link") },
-                        trailingIcon = {
+                        placeholder = "Paste a link",
+                        trailingContent = {
                             if (addressText.isNotEmpty()) {
-                                Text(
-                                    text = "✕",
-                                    modifier = Modifier
-                                        .clickable { addressText = "" }
-                                        .padding(8.dp)
+                                SmallIconButton(
+                                    icon = AppIcon.Close,
+                                    contentDescription = "Clear address",
+                                    onClick = { addressText = "" },
+                                    backgroundColor = colors.surfaceSecondary
                                 )
                             }
-                        }
+                        },
+                        singleLine = true,
+                        minHeight = 48.dp,
+                        textStyle = AppTheme.typography.bodyMedium,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go
+                        ),
+                        keyboardActions = KeyboardActions(onGo = { submitAddress() })
                     )
-                    TextButton(onClick = { submitAddress() }) {
-                        Text("Go")
-                    }
+                    Spacer(Modifier.width(AppSpacing.xs))
+                    IconActionButton(
+                        icon = AppIcon.ArrowForward,
+                        contentDescription = "Go to address",
+                        onClick = { submitAddress() },
+                        showBorder = false,
+                        containerColor = colors.primaryContainer,
+                        tint = colors.primaryDark
+                    )
                 }
                 if (progress in 1..99) {
                     LinearProgressIndicator(
                         progress = { progress / 100f },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = colors.primary,
+                        trackColor = colors.primaryContainer
                     )
                 }
                 val noticeText = notice
                 if (!noticeText.isNullOrBlank()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = noticeText,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = { notice = null }) {
-                                Text("Dismiss")
-                            }
-                        }
-                    }
+                    StatusBanner(
+                        message = noticeText,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 8.dp),
+                        tone = StatusTone.PRIMARY,
+                        icon = AppIcon.Link,
+                        onDismiss = { notice = null }
+                    )
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colors.border)
+                )
             }
         }
 
@@ -860,16 +895,14 @@ fun InAppBrowser(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f)),
+                        .background(colors.background.copy(alpha = 0.95f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Text(
-                            text = loaderText,
-                            modifier = Modifier.padding(top = 12.dp)
-                        )
-                    }
+                    LoadingState(
+                        title = "Loading page",
+                        message = loaderText,
+                        platform = targetSite
+                    )
                 }
             }
         }
@@ -901,55 +934,99 @@ fun InAppBrowser(
             )
         }
 
-        // Dedicated browser toolbar.
-        Surface(tonalElevation = 4.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = { webViewHolder[0]?.let { if (it.canGoBack()) it.goBack() } },
-                    enabled = canGoBack
+        // Dedicated compact browser toolbar.
+        Surface(
+            color = colors.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colors.border)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Back")
-                }
-                TextButton(
-                    onClick = { webViewHolder[0]?.let { if (it.canGoForward()) it.goForward() } },
-                    enabled = canGoForward
-                ) {
-                    Text("Forward")
-                }
-                TextButton(
-                    onClick = { webViewHolder[0]?.reload() }
-                ) {
-                    Text("Reload")
-                }
-                TextButton(
-                    onClick = {
-                        if (!showImagesPanel) {
-                            selectedMediaTab = if (images.isEmpty() && videos.isNotEmpty()) {
-                                MediaTab.VIDEOS
-                            } else {
-                                MediaTab.IMAGES
-                            }
-                            showImagesPanel = true
-                            webViewHolder[0]?.let { scanPage(it, "toolbarMedia") }
-                        } else {
-                            showImagesPanel = false
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconActionButton(
+                            icon = AppIcon.ArrowBack,
+                            contentDescription = "Back",
+                            onClick = { webViewHolder[0]?.let { if (it.canGoBack()) it.goBack() } },
+                            enabled = canGoBack,
+                            showBorder = false,
+                            containerColor = colors.surfaceSecondary,
+                            tint = colors.textPrimary
+                        )
+                        IconActionButton(
+                            icon = AppIcon.ArrowForward,
+                            contentDescription = "Forward",
+                            onClick = { webViewHolder[0]?.let { if (it.canGoForward()) it.goForward() } },
+                            enabled = canGoForward,
+                            showBorder = false,
+                            containerColor = colors.surfaceSecondary,
+                            tint = colors.textPrimary
+                        )
+                        IconActionButton(
+                            icon = AppIcon.Refresh,
+                            contentDescription = "Reload",
+                            onClick = { webViewHolder[0]?.reload() },
+                            showBorder = false,
+                            containerColor = colors.surfaceSecondary,
+                            tint = colors.textPrimary
+                        )
+                    }
+                    val mediaCount = images.size + videos.size
+                    val mediaLabel = if (mediaCount > 0) "Media • $mediaCount" else "Media"
+                    Surface(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(AppShapes.button))
+                            .clickable {
+                                if (!showImagesPanel) {
+                                    selectedMediaTab = if (images.isEmpty() && videos.isNotEmpty()) {
+                                        MediaTab.VIDEOS
+                                    } else {
+                                        MediaTab.IMAGES
+                                    }
+                                    showImagesPanel = true
+                                    webViewHolder[0]?.let { scanPage(it, "toolbarMedia") }
+                                } else {
+                                    showImagesPanel = false
+                                }
+                            },
+                        shape = RoundedCornerShape(AppShapes.button),
+                        color = if (showImagesPanel) colors.primary else colors.primaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIconView(
+                                icon = AppIcon.Image,
+                                contentDescription = null,
+                                tint = if (showImagesPanel) colors.onPrimary else colors.onPrimaryContainer
+                            )
+                            Spacer(Modifier.width(AppSpacing.xs))
+                            Text(
+                                text = mediaLabel,
+                                style = AppTheme.typography.labelLarge,
+                                color = if (showImagesPanel) colors.onPrimary else colors.onPrimaryContainer,
+                                maxLines = 1
+                            )
                         }
                     }
-                ) {
-                    val label = when {
-                        images.isNotEmpty() && videos.isNotEmpty() ->
-                            "Media (${images.size + videos.size})"
-                        videos.isNotEmpty() -> "Videos (${videos.size})"
-                        images.isNotEmpty() -> "Images (${images.size})"
-                        else -> "Media"
-                    }
-                    Text(label)
                 }
             }
         }
