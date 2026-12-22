@@ -23,6 +23,7 @@ import com.example.myapplication.resolver.ResolvedMediaItem
 import com.example.myapplication.resolver.YtDlpCookies
 import com.example.myapplication.resolver.YtDlpManager
 import com.example.myapplication.resolver.YtDlpSpec
+import com.example.myapplication.resolver.addYtDlpCommonOptions
 import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.chromeLikeUserAgent
 import com.example.myapplication.util.redactHeadersForLog
@@ -307,12 +308,11 @@ private suspend fun downloadWithYtDlpAndPublish(
 
         fun buildRequest(): YoutubeDLRequest {
             val request = YoutubeDLRequest(spec.sourceUrl)
+            addYtDlpCommonOptions(request, spec.sourceUrl)
             request.addOption("-f", spec.formatSelector)
             request.addOption("--merge-output-format", "mp4")
-            request.addOption("--no-playlist")
             request.addOption("--newline")
             request.addOption("--no-mtime")
-            request.addOption("--socket-timeout", "20")
             request.addOption("--retries", "3")
             request.addOption("--fragment-retries", "3")
             request.addOption("-o", File(workDir, "media.%(ext)s").absolutePath)

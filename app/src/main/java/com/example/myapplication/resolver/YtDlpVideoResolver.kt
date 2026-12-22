@@ -119,8 +119,7 @@ private fun buildQualityChoices(info: VideoInfo): List<YtDlpQualityChoice> {
 
 private fun requestInfo(url: String, cookieFile: File?): VideoInfo {
     val request = YoutubeDLRequest(url)
-    request.addOption("--no-playlist")
-    request.addOption("--socket-timeout", "20")
+    addYtDlpCommonOptions(request, url)
     if (cookieFile != null && cookieFile.length() > 0) {
         request.addOption("--cookies", cookieFile.absolutePath)
     }
@@ -135,7 +134,7 @@ private fun errorText(error: Throwable): String {
 private fun looksLikeLoginError(message: String): Boolean {
     val lower = message.lowercase()
     return listOf(
-        "sign in", "log in", "login", "cookies", "age-restricted", "age restricted",
+        "sign in", "log in", "login", "age-restricted", "age restricted",
         "confirm your age", "private video", "members-only", "requires authentication",
         "not available in your country", "use --cookies"
     ).any { lower.contains(it) }
