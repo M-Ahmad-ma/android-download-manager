@@ -1,7 +1,13 @@
 package com.example.myapplication.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -37,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,9 +53,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.myapplication.browser.InAppBrowser
+import com.example.myapplication.download.DownloadService
 import com.example.myapplication.download.mediaItemForUrl
-import com.example.myapplication.download.rememberMediaDownloader
 import com.example.myapplication.media.isLikelyVideoUrl
 import com.example.myapplication.resolver.MediaKind
 import com.example.myapplication.resolver.ResolvedMediaItem
@@ -60,7 +68,6 @@ import com.example.myapplication.resolver.SupportedSite
 import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
 import com.example.myapplication.ui.components.BrandMark
-import com.example.myapplication.ui.components.DownloadProgressCard
 import com.example.myapplication.ui.components.ErrorState
 import com.example.myapplication.ui.components.IconActionButton
 import com.example.myapplication.ui.components.LoadingState
@@ -442,16 +449,84 @@ private val SHARE_IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", 
 private val SHARE_VIDEO_EXTENSIONS = setOf("mp4", "m4v", "webm", "mov", "mkv")
 
 @Composable
+private fun rememberShareBackgroundDownloader(
+    pageUrl: String,
+    onStarted: () -> Unit
+): (List<ResolvedMediaItem>) -> Unit {
+    val context = LocalContext.current
+    val currentOnStarted by rememberUpdatedState(onStarted)
+    val currentPageUrl by rememberUpdatedState(pageUrl)
+    var pendingItems by remember { mutableStateOf<List<ResolvedMediaItem>?>(null) }
+
+    fun startDownload(items: List<ResolvedMediaItem>) {
+        if (items.isEmpty()) return
+        DownloadService.start(context, items, currentPageUrl)
+        currentOnStarted()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        val items = pendingItems
+        pendingItems = null
+        if (items != null) startDownload(items)
+    }
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val items = pendingItems
+        pendingItems = null
+        if (items != null) {
+            if (granted) {
+                startDownload(items)
+            } else {
+                Toast.makeText(
+                    context,
+                    "Storage permission is required to save media",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    return { items ->
+        if (items.isNotEmpty()) {
+            val needsStoragePermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) != PackageManager.PERMISSION_GRANTED
+            val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            when {
+                needsStoragePermission -> {
+                    pendingItems = items
+                    storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
+                needsNotificationPermission -> {
+                    pendingItems = items
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                else -> startDownload(items)
+            }
+        }
+    }
+}
+
+@Composable
 private fun ShareDirectContent(
     url: String,
     onClose: () -> Unit
 ) {
     val colors = AppTheme.colors
-    var status by remember { mutableStateOf("") }
     val key = remember(url) { url }
-    val requestDownloads = rememberMediaDownloader(
+    val startDownload = rememberShareBackgroundDownloader(
         pageUrl = url,
-        onStatus = { status = it }
+        onStarted = onClose
     )
     val isVideo = remember(url) { isLikelyVideoUrl(url) }
     val extension = remember(url) {
@@ -534,7 +609,7 @@ private fun ShareDirectContent(
             PrimaryButton(
                 text = "Download file",
                 onClick = {
-                    requestDownloads(
+                    startDownload(
                         listOf(
                             mediaItemForUrl(
                                 url = key,
@@ -546,19 +621,6 @@ private fun ShareDirectContent(
                 },
                 icon = AppIcon.Download
             )
-            if (status.isNotBlank()) {
-                Spacer(Modifier.height(AppSpacing.sm))
-                DownloadProgressCard(status = status)
-            }
-            val saved = status.startsWith("Saved ", ignoreCase = true)
-            if (saved) {
-                Spacer(Modifier.height(AppSpacing.xs))
-                SecondaryButton(
-                    text = "Done",
-                    onClick = onClose,
-                    icon = AppIcon.Check
-                )
-            }
         }
     }
 }
@@ -659,10 +721,9 @@ private fun ColumnScope.ShareResolvedContent(
     var selectedImageUrls by remember(post) {
         mutableStateOf(images.map { it.url }.toSet())
     }
-    var status by remember(post) { mutableStateOf("") }
-    val requestDownloads = rememberMediaDownloader(
+    val startDownload = rememberShareBackgroundDownloader(
         pageUrl = post.canonicalUrl,
-        onStatus = { status = it }
+        onStarted = onClose
     )
     val selectedVideo = videos.firstOrNull { selectionKey(it) == selectedVideoKey }
     val selectedItems = buildList {
@@ -916,29 +977,16 @@ private fun ColumnScope.ShareResolvedContent(
                 .padding(horizontal = AppSpacing.screenHorizontal)
                 .padding(top = AppSpacing.xs, bottom = AppSpacing.sm)
         ) {
-            if (status.isNotBlank()) {
-                DownloadProgressCard(status = status)
-                Spacer(Modifier.height(AppSpacing.xs))
-            }
             PrimaryButton(
                 text = when {
                     selectedItems.size > 1 -> "Download ${selectedItems.size} files"
                     selectedItems.firstOrNull()?.kind == MediaKind.VIDEO -> "Download video"
                     else -> "Download image"
                 },
-                onClick = { requestDownloads(selectedItems) },
+                onClick = { startDownload(selectedItems) },
                 enabled = selectedItems.isNotEmpty(),
                 icon = AppIcon.Download
             )
-            val saved = status.startsWith("Saved ", ignoreCase = true)
-            if (saved) {
-                Spacer(Modifier.height(AppSpacing.xs))
-                SecondaryButton(
-                    text = "Done",
-                    onClick = onClose,
-                    icon = AppIcon.Check
-                )
-            }
         }
     }
 }
