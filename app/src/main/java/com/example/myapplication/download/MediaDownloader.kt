@@ -20,6 +20,7 @@ import com.example.myapplication.resolver.MediaKind
 import com.example.myapplication.resolver.ResolvedMediaItem
 import com.example.myapplication.resolver.SupportedSite
 import com.example.myapplication.resolver.YtDlpSpec
+import com.example.myapplication.resolver.parseRedditTarget
 import com.example.myapplication.resolver.parseXTarget
 import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.TAG
@@ -171,6 +172,24 @@ fun mediaItemForUrl(
                 fileNameHint = "x_video_${xPost.statusId}",
                 ytDlpSpec = YtDlpSpec(
                     sourceUrl = xPost.canonicalUrl,
+                    formatSelector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                    expectedHeight = null
+                )
+            )
+        }
+        val isRedditVideo = uriHost == "v.redd.it" || uriHost.endsWith(".v.redd.it") ||
+            uriHost.contains("redditmedia.com")
+        val redditPost = if (isRedditVideo) parseRedditTarget(pageUrl) else null
+        if (redditPost != null) {
+            return ResolvedMediaItem(
+                url = url,
+                kind = MediaKind.VIDEO,
+                label = "Reddit video",
+                headers = headers,
+                sourceSite = SupportedSite.REDDIT,
+                fileNameHint = "reddit_video_${redditPost.postId}",
+                ytDlpSpec = YtDlpSpec(
+                    sourceUrl = redditPost.canonicalUrl,
                     formatSelector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
                     expectedHeight = null
                 )

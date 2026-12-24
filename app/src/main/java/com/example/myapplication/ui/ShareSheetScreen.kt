@@ -281,6 +281,7 @@ fun ShareSheetScreen(
                                 SupportedSite.FACEBOOK -> "Resolving Facebook post"
                                 SupportedSite.INSTAGRAM -> "Resolving Instagram post"
                                 SupportedSite.X -> "Resolving X post"
+                                SupportedSite.REDDIT -> "Resolving Reddit post"
                                 null -> "Resolving link"
                             },
                             message = when (site) {

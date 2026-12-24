@@ -513,6 +513,7 @@ internal const val POST_OVERLAY_JS = """
     const skipMarkers = /(avatar|profile[ _-]?(pic|photo|image)|logo|favicon|emoji|sprite|badge|icon)/i;
     const isYouTube = /(^|\.)youtube\.com$/i.test(location.hostname) || location.hostname.toLowerCase() === 'youtu.be';
     const isXHost = /(^|\.)(x|twitter)\.com$/i.test(location.hostname);
+    const isRedditHost = /(^|\.)(reddit|redd)\.(com|it)$/i.test(location.hostname);
     const shadowHostSelector = 'ytd-thumbnail, yt-image, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-reel-item-renderer, ytd-rich-grid-media, yt-lockup-view-model, ytm-shorts-lockup-view-model, ytm-video-with-context-renderer, ytm-rich-item-renderer, ytm-compact-video-renderer';
 
     const decode = (u) => {
@@ -633,6 +634,9 @@ internal const val POST_OVERLAY_JS = """
       if (isXHost && /\/status(?:es)?\/\d+/i.test(location.pathname)) {
         return location.href;
       }
+      if (isRedditHost && /\/comments\/[A-Za-z0-9]+/i.test(location.pathname)) {
+        return location.href;
+      }
       const patterns = [
         /\/(?:share\/)?(?:p|reel|reels|tv)\/[A-Za-z0-9_-]+/i,
         /\/status(?:es)?\/\d+/i,
@@ -648,6 +652,19 @@ internal const val POST_OVERLAY_JS = """
       const anchors = [];
       try {
         if (container.nodeType === 1 && container.matches && container.matches('a[href]')) anchors.push(container);
+        if (container.nodeType === 1 && container.getAttribute) {
+          const attrs = ['permalink', 'data-permalink', 'content-href', 'data-url'];
+          for (const attr of attrs) {
+            const raw = container.getAttribute(attr);
+            if (raw) {
+              try {
+                const abs = new URL(raw, location.href).href;
+                const p = new URL(abs).pathname + new URL(abs).search;
+                if (patterns.some((re) => re.test(p))) return abs;
+              } catch (e) {}
+            }
+          }
+        }
       } catch (e) {}
       const ancestorAnchor = closestAnywhere(container, 'a[href]');
       if (ancestorAnchor && anchors.indexOf(ancestorAnchor) === -1) anchors.push(ancestorAnchor);

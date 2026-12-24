@@ -566,6 +566,7 @@ fun CheckingScreen(
                 SupportedSite.FACEBOOK -> "Resolving Facebook post"
                 SupportedSite.INSTAGRAM -> "Resolving Instagram post"
                 SupportedSite.X -> "Resolving X post"
+                SupportedSite.REDDIT -> "Resolving Reddit post"
                 null -> "Checking your link"
             },
             message = when (site) {
