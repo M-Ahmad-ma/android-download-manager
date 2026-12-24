@@ -512,6 +512,7 @@ internal const val POST_OVERLAY_JS = """
     const postSelector = postSelectors.join(',');
     const skipMarkers = /(avatar|profile[ _-]?(pic|photo|image)|logo|favicon|emoji|sprite|badge|icon)/i;
     const isYouTube = /(^|\.)youtube\.com$/i.test(location.hostname) || location.hostname.toLowerCase() === 'youtu.be';
+    const isXHost = /(^|\.)(x|twitter)\.com$/i.test(location.hostname);
     const shadowHostSelector = 'ytd-thumbnail, yt-image, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-reel-item-renderer, ytd-rich-grid-media, yt-lockup-view-model, ytm-shorts-lockup-view-model, ytm-video-with-context-renderer, ytm-rich-item-renderer, ytm-compact-video-renderer';
 
     const decode = (u) => {
@@ -627,6 +628,9 @@ internal const val POST_OVERLAY_JS = """
 
     const findPostUrl = (container) => {
       if (isYouTube && /^\/(watch|shorts|live)\b/i.test(location.pathname)) {
+        return location.href;
+      }
+      if (isXHost && /\/status(?:es)?\/\d+/i.test(location.pathname)) {
         return location.href;
       }
       const patterns = [

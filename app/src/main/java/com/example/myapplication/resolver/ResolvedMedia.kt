@@ -6,7 +6,8 @@ enum class SupportedSite(val displayName: String) {
     YOUTUBE("YouTube"),
     PINTEREST("Pinterest"),
     FACEBOOK("Facebook"),
-    INSTAGRAM("Instagram")
+    INSTAGRAM("Instagram"),
+    X("X")
 }
 
 enum class MediaKind { IMAGE, VIDEO }
@@ -82,6 +83,11 @@ object SiteDetector {
                 host.endsWith(".instagram.com") ||
                 host == "instagr.am" ||
                 host.endsWith(".instagr.am") -> SupportedSite.INSTAGRAM
+
+            host == "x.com" ||
+                host.endsWith(".x.com") ||
+                host == "twitter.com" ||
+                host.endsWith(".twitter.com") -> SupportedSite.X
 
             else -> null
         }

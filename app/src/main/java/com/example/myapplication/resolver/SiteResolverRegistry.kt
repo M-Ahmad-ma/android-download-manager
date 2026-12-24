@@ -23,6 +23,7 @@ object SiteResolverRegistry {
             SupportedSite.PINTEREST -> PinterestResolver.resolve(context, url)
             SupportedSite.FACEBOOK -> FacebookResolver.resolve(context, url)
             SupportedSite.INSTAGRAM -> InstagramResolver.resolve(context, url)
+            SupportedSite.X -> XResolver.resolve(context, url)
         }
         val elapsed = System.currentTimeMillis() - started
         when (outcome) {

@@ -509,18 +509,13 @@ fun StartScreen(
             )
         }
 
-        Spacer(Modifier.height(AppSpacing.xl))
-        Text(
-            text = "OPEN IN BROWSER",
-            style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
-            color = colors.textSecondary
+        Spacer(Modifier.height(AppSpacing.lg))
+        SecondaryButton(
+            text = "See downloaded media",
+            onClick = onOpenDownloads,
+            icon = AppIcon.Image
         )
-        Spacer(Modifier.height(AppSpacing.xxs))
-        Text(
-            text = "Tap an app to browse posts and save media from them.",
-            style = AppTheme.typography.bodySmall,
-            color = colors.textSecondary
-        )
+
         Spacer(Modifier.height(AppSpacing.sm))
         BROWSER_SHORTCUTS.chunked(4).forEach { rowShortcuts ->
             Row(
@@ -540,12 +535,7 @@ fun StartScreen(
             }
         }
 
-        Spacer(Modifier.height(AppSpacing.lg))
-        SecondaryButton(
-            text = "See downloaded media",
-            onClick = onOpenDownloads,
-            icon = AppIcon.Image
-        )
+
         Spacer(Modifier.height(AppSpacing.xl))
     }
 }
@@ -575,6 +565,7 @@ fun CheckingScreen(
                 SupportedSite.PINTEREST -> "Resolving Pinterest pin"
                 SupportedSite.FACEBOOK -> "Resolving Facebook post"
                 SupportedSite.INSTAGRAM -> "Resolving Instagram post"
+                SupportedSite.X -> "Resolving X post"
                 null -> "Checking your link"
             },
             message = when (site) {

@@ -18,6 +18,9 @@ import androidx.core.content.ContextCompat
 import com.example.myapplication.media.isStreamUrl
 import com.example.myapplication.resolver.MediaKind
 import com.example.myapplication.resolver.ResolvedMediaItem
+import com.example.myapplication.resolver.SupportedSite
+import com.example.myapplication.resolver.YtDlpSpec
+import com.example.myapplication.resolver.parseXTarget
 import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.TAG
 import com.example.myapplication.util.redactUrlForLog
@@ -147,13 +150,37 @@ fun mediaItemForUrl(
     url: String,
     isVideo: Boolean,
     pageUrl: String
-): ResolvedMediaItem = ResolvedMediaItem(
-    url = url,
-    kind = if (isVideo) MediaKind.VIDEO else MediaKind.IMAGE,
-    label = if (isVideo) "Web video" else "Web image",
-    headers = if (pageUrl.startsWith("http", ignoreCase = true)) {
+): ResolvedMediaItem {
+    val headers = if (pageUrl.startsWith("http", ignoreCase = true)) {
         mapOf("Referer" to pageUrl)
     } else {
         emptyMap()
     }
-)
+    if (isVideo) {
+        val uriHost = runCatching { android.net.Uri.parse(url).host?.lowercase().orEmpty() }
+            .getOrDefault("")
+        val isXVideo = uriHost == "video.twimg.com" || uriHost.endsWith(".twimg.com")
+        val xPost = if (isXVideo) parseXTarget(pageUrl) else null
+        if (xPost != null) {
+            return ResolvedMediaItem(
+                url = url,
+                kind = MediaKind.VIDEO,
+                label = "X video",
+                headers = headers,
+                sourceSite = SupportedSite.X,
+                fileNameHint = "x_video_${xPost.statusId}",
+                ytDlpSpec = YtDlpSpec(
+                    sourceUrl = xPost.canonicalUrl,
+                    formatSelector = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+                    expectedHeight = null
+                )
+            )
+        }
+    }
+    return ResolvedMediaItem(
+        url = url,
+        kind = if (isVideo) MediaKind.VIDEO else MediaKind.IMAGE,
+        label = if (isVideo) "Web video" else "Web image",
+        headers = headers
+    )
+}

@@ -280,6 +280,7 @@ fun ShareSheetScreen(
                                 SupportedSite.PINTEREST -> "Resolving Pinterest pin"
                                 SupportedSite.FACEBOOK -> "Resolving Facebook post"
                                 SupportedSite.INSTAGRAM -> "Resolving Instagram post"
+                                SupportedSite.X -> "Resolving X post"
                                 null -> "Resolving link"
                             },
                             message = when (site) {
