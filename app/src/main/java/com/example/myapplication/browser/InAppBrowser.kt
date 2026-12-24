@@ -99,7 +99,8 @@ fun InAppBrowser(
     onExit: () -> Unit,
     onOpenUrl: (String) -> Unit,
     targetSite: SupportedSite? = null,
-    initialNotice: String? = null
+    initialNotice: String? = null,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -523,7 +524,7 @@ fun InAppBrowser(
     }
 
     val colors = AppTheme.colors
-    Column(modifier = Modifier.fillMaxSize().background(colors.background)) {
+    Column(modifier = modifier.fillMaxSize().background(colors.background)) {
         // Minimal browser address bar + progress.
         Surface(
             color = colors.surface,

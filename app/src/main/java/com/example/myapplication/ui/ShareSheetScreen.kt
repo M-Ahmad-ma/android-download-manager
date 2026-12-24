@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.myapplication.browser.InAppBrowser
 import com.example.myapplication.download.mediaItemForUrl
 import com.example.myapplication.download.rememberMediaDownloader
 import com.example.myapplication.media.isLikelyVideoUrl
@@ -93,7 +94,13 @@ private sealed interface ShareSheetState {
         val title: String,
         val message: String,
         val url: String,
-        val site: SupportedSite? = null
+        val site: SupportedSite? = null,
+        val needsLogin: Boolean = false
+    ) : ShareSheetState
+    data class Browser(
+        val url: String,
+        val site: SupportedSite?,
+        val notice: String?
     ) : ShareSheetState
 }
 
@@ -170,7 +177,8 @@ fun ShareSheetScreen(
                         title = "Login needed",
                         message = result.reason,
                         url = result.url,
-                        site = site
+                        site = site,
+                        needsLogin = true
                     )
                 }
                 is ResolveResult.Failed -> {
@@ -215,13 +223,13 @@ fun ShareSheetScreen(
                     onClick = onClose
                 )
         )
-        val isResolved = state is ShareSheetState.Resolved
+        val isExpanded = state is ShareSheetState.Resolved || state is ShareSheetState.Browser
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .then(
-                    if (isResolved) Modifier.height(maxSheetHeight)
+                    if (isExpanded) Modifier.height(maxSheetHeight)
                     else Modifier.heightIn(max = maxSheetHeight)
                 )
                 .clickable(
@@ -292,7 +300,32 @@ fun ShareSheetScreen(
                             error = current,
                             onClose = onClose,
                             onOpenInApp = onOpenInApp,
+                            onOpenBrowser = { url, site, notice ->
+                                state = ShareSheetState.Browser(
+                                    url = url,
+                                    site = site,
+                                    notice = notice
+                                )
+                            },
                             onRetry = { retryToken++ }
+                        )
+                    }
+                    is ShareSheetState.Browser -> {
+                        InAppBrowser(
+                            url = current.url,
+                            targetSite = current.site,
+                            initialNotice = current.notice,
+                            onExit = { retryToken++ },
+                            onOpenUrl = { newUrl ->
+                                state = ShareSheetState.Browser(
+                                    url = newUrl,
+                                    site = SiteDetector.detect(newUrl),
+                                    notice = null
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
                         )
                     }
                 }
@@ -350,6 +383,7 @@ private fun ShareErrorContent(
     error: ShareSheetState.Error,
     onClose: () -> Unit,
     onOpenInApp: (String) -> Unit,
+    onOpenBrowser: (String, SupportedSite?, String?) -> Unit,
     onRetry: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -373,9 +407,19 @@ private fun ShareErrorContent(
         ) {
             if (error.url.isNotBlank()) {
                 PrimaryButton(
-                    text = "Open in Grabbit",
-                    onClick = { onOpenInApp(error.url) },
-                    icon = AppIcon.OpenExternal
+                    text = if (error.needsLogin) "Log in" else "Open in browser",
+                    onClick = {
+                        onOpenBrowser(
+                            error.url,
+                            error.site,
+                            if (error.needsLogin) {
+                                "${error.message}. Log in here, then tap Media or go back to continue."
+                            } else {
+                                null
+                            }
+                        )
+                    },
+                    icon = if (error.needsLogin) AppIcon.Globe else AppIcon.OpenExternal
                 )
             }
             SecondaryButton(
@@ -383,6 +427,13 @@ private fun ShareErrorContent(
                 onClick = onRetry,
                 icon = AppIcon.Refresh
             )
+            if (error.url.isNotBlank()) {
+                TextActionButton(
+                    text = "Open full app instead",
+                    onClick = { onOpenInApp(error.url) },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+            }
         }
     }
 }

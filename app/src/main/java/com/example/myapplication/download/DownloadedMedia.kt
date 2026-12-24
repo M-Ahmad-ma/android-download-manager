@@ -24,8 +24,17 @@ data class DownloadedMediaItem(
     val isVideo: Boolean,
     val sizeBytes: Long,
     val dateAddedSeconds: Long,
-    val durationMs: Long?
-)
+    val durationMs: Long?,
+    val width: Int?,
+    val height: Int?
+) {
+    val aspectRatio: Float?
+        get() {
+            val w = width?.takeIf { it > 0 } ?: return null
+            val h = height?.takeIf { it > 0 } ?: return null
+            return (w.toFloat() / h.toFloat()).coerceIn(0.5f, 2.5f)
+        }
+}
 
 fun requiredMediaReadPermissions(): Array<String> = when {
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
@@ -86,6 +95,8 @@ private fun queryCollection(context: Context, isVideo: Boolean): List<Downloaded
         add(MediaStore.MediaColumns.MIME_TYPE)
         add(MediaStore.MediaColumns.SIZE)
         add(MediaStore.MediaColumns.DATE_ADDED)
+        add(MediaStore.MediaColumns.WIDTH)
+        add(MediaStore.MediaColumns.HEIGHT)
         if (isVideo) add(MediaStore.Video.VideoColumns.DURATION)
     }.toTypedArray()
     val selection: String
@@ -112,6 +123,8 @@ private fun queryCollection(context: Context, isVideo: Boolean): List<Downloaded
             val mimeIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
             val sizeIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
             val dateIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+            val widthIndex = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+            val heightIndex = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
             val durationIndex = if (isVideo) {
                 cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION)
             } else {
@@ -128,6 +141,16 @@ private fun queryCollection(context: Context, isVideo: Boolean): List<Downloaded
                 } else {
                     null
                 }
+                val width = if (widthIndex >= 0 && !cursor.isNull(widthIndex)) {
+                    cursor.getInt(widthIndex).takeIf { it > 0 }
+                } else {
+                    null
+                }
+                val height = if (heightIndex >= 0 && !cursor.isNull(heightIndex)) {
+                    cursor.getInt(heightIndex).takeIf { it > 0 }
+                } else {
+                    null
+                }
                 items += DownloadedMediaItem(
                     id = id,
                     uri = ContentUris.withAppendedId(collection, id),
@@ -136,7 +159,9 @@ private fun queryCollection(context: Context, isVideo: Boolean): List<Downloaded
                     isVideo = isVideo,
                     sizeBytes = cursor.getLong(sizeIndex),
                     dateAddedSeconds = cursor.getLong(dateIndex),
-                    durationMs = duration
+                    durationMs = duration,
+                    width = width,
+                    height = height
                 )
             }
         }

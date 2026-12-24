@@ -32,9 +32,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
@@ -236,8 +236,8 @@ fun DownloadsScreen(onExit: () -> Unit) {
                     )
                 }
                 Spacer(Modifier.height(AppSpacing.xs))
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = AppSpacing.screenHorizontal,
@@ -245,7 +245,7 @@ fun DownloadsScreen(onExit: () -> Unit) {
                         bottom = AppSpacing.xxl
                     ),
                     horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                    verticalItemSpacing = AppSpacing.sm
                 ) {
                     items(mediaItems, key = { it.uri.toString() }) { item ->
                         DownloadedMediaCard(
@@ -270,6 +270,10 @@ private fun DownloadedMediaCard(
 ) {
     val colors = AppTheme.colors
     val shape = RoundedCornerShape(AppShapes.thumbnail)
+    var measuredRatio by remember(item.uri) { mutableStateOf<Float?>(null) }
+    val aspectRatio = item.aspectRatio
+        ?: measuredRatio?.coerceIn(0.5f, 2.5f)
+        ?: 1f
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -279,14 +283,19 @@ private fun DownloadedMediaCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
+                .aspectRatio(aspectRatio)
                 .clip(shape)
                 .background(colors.mediaSurface)
                 .border(1.dp, colors.mediaBorder, shape)
         ) {
             DownloadedThumbnail(
                 item = item,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                onImageSize = { width, height ->
+                    if (width > 0 && height > 0) {
+                        measuredRatio = width.toFloat() / height.toFloat()
+                    }
+                }
             )
             if (item.isVideo) {
                 Surface(
@@ -340,23 +349,27 @@ private fun DownloadedMediaCard(
 @Composable
 private fun DownloadedThumbnail(
     item: DownloadedMediaItem,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onImageSize: ((Int, Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val colors = AppTheme.colors
     val bitmap by produceState<Bitmap?>(initialValue = null, item.uri, item.isVideo) {
         value = withContext(Dispatchers.IO) { loadMediaThumbnail(context, item) }
     }
+    val thumb = bitmap
+    LaunchedEffect(thumb) {
+        if (thumb != null) onImageSize?.invoke(thumb.width, thumb.height)
+    }
     Box(
         modifier = modifier.background(colors.mediaSurface),
         contentAlignment = Alignment.Center
     ) {
-        val thumb = bitmap
         if (thumb != null) {
             Image(
                 bitmap = thumb.asImageBitmap(),
                 contentDescription = item.displayName,
-                contentScale = ContentScale.Crop,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
