@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -64,6 +65,7 @@ import com.example.myapplication.download.rememberMediaDownloader
 import com.example.myapplication.media.FACEBOOK_TARGET_EXTRACTION_JS
 import com.example.myapplication.media.IMAGE_EXTRACTION_JS
 import com.example.myapplication.media.PAGE_DIAGNOSTICS_JS
+import com.example.myapplication.media.POST_OVERLAY_JS
 import com.example.myapplication.media.VIDEO_EXTRACTION_JS
 import com.example.myapplication.media.canonicalMediaKey
 import com.example.myapplication.media.isLikelyImageUrl
@@ -74,7 +76,9 @@ import com.example.myapplication.media.normalizeImageUrl
 import com.example.myapplication.media.normalizeVideoUrl
 import com.example.myapplication.resolver.MediaKind
 import com.example.myapplication.resolver.ResolveResult
+import com.example.myapplication.resolver.ResolvedMediaItem
 import com.example.myapplication.resolver.ResolvedPost
+import com.example.myapplication.resolver.SiteDetector
 import com.example.myapplication.resolver.SiteResolverRegistry
 import com.example.myapplication.resolver.SupportedSite
 import com.example.myapplication.resolver.resolveFacebookEffectiveUrl
@@ -85,8 +89,10 @@ import com.example.myapplication.util.isInstagramLoginUrl
 import com.example.myapplication.util.isPostPageUrl
 import com.example.myapplication.util.normalizePageUrl
 import com.example.myapplication.util.redactUrlForLog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -129,6 +135,10 @@ fun InAppBrowser(
     var pageLoaderText by remember { mutableStateOf<String?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
+    var postMediaPanel by remember { mutableStateOf<PostMediaPanelState?>(null) }
+    var postMediaSelectedUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val postMediaRequestToken = remember { intArrayOf(0) }
+    val postMediaBridgeHandler = remember { mutableStateOf<(String) -> Unit>({}) }
     val lastScrollScan = remember { longArrayOf(0L) }
 
     fun isLoginOrChallenge(value: String?): Boolean {
@@ -465,6 +475,64 @@ fun InAppBrowser(
         onStatus = { status = it }
     )
 
+    postMediaBridgeHandler.value = { raw ->
+        val parsed = runCatching { JSONObject(raw) }.getOrNull()
+        if (parsed != null) {
+            val postUrl = parsed.optString("postUrl").trim().takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+            val payloadPageUrl = parsed.optString("pageUrl").trim()
+                .ifBlank { currentPageUrl }
+            val domImages = jsonStringList(parsed.optJSONArray("images"))
+            val domVideos = jsonStringList(parsed.optJSONArray("videos"))
+            val requestToken = ++postMediaRequestToken[0]
+            showImagesPanel = false
+            status = ""
+            postMediaSelectedUrls = emptySet()
+            postMediaPanel = PostMediaPanelState(loading = true)
+            AppLog.i(
+                "Browser",
+                "Post overlay tapped page=${redactUrlForLog(payloadPageUrl)} " +
+                    "post=${redactUrlForLog(postUrl ?: "")} domImages=${domImages.size} domVideos=${domVideos.size}"
+            )
+            scope.launch {
+                val site = postUrl?.let { SiteDetector.detect(it) }
+                val resolvedMedia = if (postUrl != null && site != null) {
+                    when (val result = withContext(Dispatchers.IO) {
+                        SiteResolverRegistry.resolve(context, postUrl)
+                    }) {
+                        is ResolveResult.Success -> result.post.media
+                        else -> emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+                if (requestToken != postMediaRequestToken[0]) return@launch
+                val media = if (resolvedMedia.isNotEmpty()) {
+                    resolvedMedia
+                } else {
+                    buildPostMediaFromDom(domImages, domVideos, payloadPageUrl)
+                }
+                postMediaSelectedUrls = media.map { it.url }.toSet()
+                postMediaPanel = PostMediaPanelState(
+                    loading = false,
+                    media = media,
+                    error = if (media.isEmpty()) "No downloadable media found for this post" else null
+                )
+            }
+        }
+    }
+
+    val injectPostOverlay: (WebView) -> Unit = remember {
+        { view ->
+            runCatching {
+                view.evaluateJavascript(POST_OVERLAY_JS) { result ->
+                    AppLog.d(TAG, "Post overlay injection result: $result")
+                }
+            }
+        }
+    }
+
     val logPageDiagnostics = remember {
         { view: WebView, reason: String ->
             runCatching {
@@ -631,6 +699,12 @@ fun InAppBrowser(
                         )
                         tag = url
                         webViewHolder[0] = this
+                        addJavascriptInterface(object {
+                            @JavascriptInterface
+                            fun onPostMedia(json: String) {
+                                post { postMediaBridgeHandler.value(json) }
+                            }
+                        }, "GrabbitBridge")
                         settings.userAgentString = chromeLikeUserAgent(ctx)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -893,6 +967,7 @@ fun InAppBrowser(
                                     trackPageUrl(loadedUrl)
                                 }
                                 updateNavState(view)
+                                injectPostOverlay(view)
                                 if (targetSite != null) {
                                     // Targeted mode retries the site resolver using fresh WebView
                                     // cookies after login. Instagram posts are scanned with the
@@ -974,6 +1049,18 @@ fun InAppBrowser(
                     )
                 }
             }
+        }
+
+        postMediaPanel?.let { panel ->
+            PostMediaPanel(
+                state = panel,
+                selectedUrls = postMediaSelectedUrls,
+                status = status,
+                pageUrl = normalizePageUrl(currentPageUrl),
+                onSelectionChange = { postMediaSelectedUrls = it },
+                onDownload = { items -> requestDownloads(items) },
+                onClose = { postMediaPanel = null }
+            )
         }
 
         if (showImagesPanel) {
@@ -1062,6 +1149,7 @@ fun InAppBrowser(
                             .clip(RoundedCornerShape(AppShapes.button))
                             .clickable {
                                 if (!showImagesPanel) {
+                                    postMediaPanel = null
                                     selectedMediaTab = if (images.isEmpty() && videos.isNotEmpty()) {
                                         MediaTab.VIDEOS
                                     } else {
@@ -1100,4 +1188,32 @@ fun InAppBrowser(
             }
         }
     }
+}
+
+private fun jsonStringList(array: JSONArray?): List<String> {
+    if (array == null) return emptyList()
+    val out = mutableListOf<String>()
+    for (i in 0 until array.length()) {
+        val value = array.optString(i).trim()
+        if (value.isNotEmpty()) out += value
+    }
+    return out
+}
+
+private fun buildPostMediaFromDom(
+    images: List<String>,
+    videos: List<String>,
+    pageUrl: String
+): List<ResolvedMediaItem> {
+    val out = mutableListOf<ResolvedMediaItem>()
+    val seen = mutableSetOf<String>()
+    images.forEach { raw ->
+        val url = normalizeImageUrl(raw) ?: return@forEach
+        if (seen.add(url)) out += mediaItemForUrl(url, isVideo = false, pageUrl = pageUrl)
+    }
+    videos.forEach { raw ->
+        val url = normalizeVideoUrl(raw, allowExtensionless = true) ?: return@forEach
+        if (seen.add(url)) out += mediaItemForUrl(url, isVideo = true, pageUrl = pageUrl)
+    }
+    return out
 }

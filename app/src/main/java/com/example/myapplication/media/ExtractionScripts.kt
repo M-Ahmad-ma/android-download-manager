@@ -469,3 +469,237 @@ internal const val VIDEO_EXTRACTION_JS = """
   });
 })()
 """
+
+internal const val POST_OVERLAY_JS = """
+(function() {
+  try {
+    if (window.__grabbitOverlayInstalled) {
+      if (typeof window.__grabbitScanOverlay === 'function') window.__grabbitScanOverlay();
+      return 'already';
+    }
+    window.__grabbitOverlayInstalled = true;
+    const state = { scheduled: false };
+    const postSelectors = [
+      'article',
+      '[role="article"]',
+      'div[data-testid="tweet"]',
+      'div[data-testid="cellInnerDiv"]',
+      'div[data-pagelet^="FeedUnit"]',
+      'div[data-e2e="recommend-list-item-container"]',
+      'div[data-e2e="user-post-item"]',
+      'shreddit-post',
+      'div[data-testid="post-container"]',
+      'div[data-testid="pin"]',
+      'div[data-testid="pinWrapper"]',
+      'div[data-testid="masonry-item"]'
+    ];
+    const decode = (u) => {
+      if (!u || typeof u !== 'string') return '';
+      let s = u.trim().replace(/&amp;/g, '&').split('\\/').join('/').replace(/\\u0026/gi, '&');
+      if (s.startsWith('//')) s = 'https:' + s;
+      return s;
+    };
+    const isHttp = (u) => /^https?:\/\//i.test(u);
+    const endsWithAny = (value, exts) => exts.some((ext) => value.endsWith(ext));
+    const isBadImage = (u, img) => {
+      const lower = (u || '').toLowerCase();
+      const clean = lower.split('#')[0].split('?')[0];
+      if (endsWithAny(clean, ['.svg', '.js', '.css', '.json', '.html'])) return true;
+      if (lower.indexOf('rsrc.php') !== -1 || lower.indexOf('favicon') !== -1 ||
+          lower.indexOf('emoji') !== -1 || lower.indexOf('/sprite') !== -1 ||
+          lower.indexOf('profile_pic') !== -1 || lower.indexOf('profilepic') !== -1 ||
+          lower.indexOf('2885-19') !== -1) return true;
+      if (img) {
+        const marker = ((img.getAttribute('alt') || '') + ' ' + (img.getAttribute('aria-label') || '')).toLowerCase();
+        if (marker.indexOf('profile picture') !== -1 ||
+            marker.indexOf('profile photo') !== -1 ||
+            marker.indexOf('profile image') !== -1) return true;
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (w > 0 && h > 0 && (w < 110 || h < 110)) return true;
+      }
+      return false;
+    };
+    const pickSrc = (img) => {
+      const srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset');
+      if (srcset) {
+        let best = '';
+        let bestScore = -1;
+        srcset.split(',').forEach((part) => {
+          const bits = part.trim().split(/\s+/);
+          const u = bits[0];
+          if (!u) return;
+          const descriptor = bits[1] || '';
+          let score = 1;
+          if (descriptor.endsWith('w')) score = parseInt(descriptor, 10) || 1;
+          else if (descriptor.endsWith('x')) score = (parseFloat(descriptor) || 1) * 1000;
+          if (score > bestScore) { bestScore = score; best = u; }
+        });
+        if (best) return best;
+      }
+      return img.currentSrc || img.src || img.getAttribute('data-src') ||
+        img.getAttribute('data-original') || img.getAttribute('data-lazy-src') || '';
+    };
+    const findPostUrl = (container) => {
+      const patterns = [
+        /\/(?:p|reel|reels|tv)\/[A-Za-z0-9_-]+/i,
+        /\/status(?:es)?\/\d+/i,
+        /\/video\/\d+/i,
+        /\/pin\/\d+/i,
+        /\/comments\/[A-Za-z0-9_-]+/i,
+        /\/watch\?v=[A-Za-z0-9_-]+/i,
+        /\/shorts\/[A-Za-z0-9_-]+/i,
+        /\/(?:posts|permalink|photos|media)\/[^/?#]+/i
+      ];
+      const anchors = container.querySelectorAll('a[href]');
+      for (const a of anchors) {
+        try {
+          const raw = a.getAttribute('href') || '';
+          if (!raw || raw.startsWith('#') || raw.startsWith('javascript:')) continue;
+          const abs = new URL(raw, location.href);
+          if (!/^https?:/i.test(abs.protocol)) continue;
+          const pathAndQuery = abs.pathname + abs.search;
+          if (patterns.some((re) => re.test(pathAndQuery))) return abs.href;
+        } catch (e) {}
+      }
+      return '';
+    };
+    const collectMedia = (container) => {
+      const images = [];
+      const videos = [];
+      const seen = {};
+      const add = (list, raw) => {
+        let u = decode(raw);
+        if (!u || !isHttp(u)) return;
+        if (u.startsWith('data:') || u.startsWith('blob:')) return;
+        const key = u.split('#')[0].split('?')[0].toLowerCase();
+        if (seen[key]) return;
+        if (list === images && isBadImage(u, null)) return;
+        seen[key] = true;
+        if (list.length < 12) list.push(u);
+      };
+      container.querySelectorAll('img').forEach((img) => {
+        const src = pickSrc(img);
+        if (isBadImage(decode(src), img)) return;
+        add(images, src);
+      });
+      container.querySelectorAll('video').forEach((video) => {
+        const direct = video.currentSrc || video.src || video.getAttribute('src') || '';
+        if (direct && !direct.startsWith('blob:')) add(videos, direct);
+        video.querySelectorAll('source[src], source[data-src]').forEach((source) => {
+          const u = source.src || source.getAttribute('src') || source.getAttribute('data-src') || '';
+          if (u && !u.startsWith('blob:')) add(videos, u);
+        });
+        if (videos.length === 0 && images.length === 0) {
+          const poster = video.getAttribute('poster') || '';
+          if (poster) add(images, poster);
+        }
+      });
+      container.querySelectorAll('a[href]').forEach((a) => {
+        try {
+          const u = new URL(a.getAttribute('href'), location.href).href;
+          const clean = u.split('#')[0].split('?')[0].toLowerCase();
+          if (endsWithAny(clean, ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp'])) add(images, u);
+          if (endsWithAny(clean, ['.mp4', '.m4v', '.webm', '.mov'])) add(videos, u);
+        } catch (e) {}
+      });
+      return { images: images, videos: videos };
+    };
+    const openPostPanel = (container) => {
+      const media = collectMedia(container);
+      const postUrl = findPostUrl(container);
+      if (!postUrl && media.images.length === 0 && media.videos.length === 0) return;
+      try {
+        if (window.GrabbitBridge && typeof window.GrabbitBridge.onPostMedia === 'function') {
+          window.GrabbitBridge.onPostMedia(JSON.stringify({
+            postUrl: postUrl,
+            pageUrl: location.href,
+            images: media.images,
+            videos: media.videos
+          }));
+        }
+      } catch (e) {}
+    };
+    const hasOverlayButton = (container) => {
+      const children = container.children || [];
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (child && child.getAttribute && child.getAttribute('data-grabbit-btn') === '1') return true;
+      }
+      return false;
+    };
+    const addButton = (container) => {
+      if (!container || container.nodeType !== 1) return;
+      if (container.closest('header, nav, footer, [role="banner"], [role="navigation"]')) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width < 140 || rect.height < 110) return;
+      try {
+        const style = window.getComputedStyle(container);
+        if (style.display === 'none' || style.visibility === 'hidden') return;
+        if (style.position === 'static') container.style.position = 'relative';
+      } catch (e) {}
+      if (hasOverlayButton(container)) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-grabbit-btn', '1');
+      btn.setAttribute('aria-label', 'Save media from this post');
+      btn.title = 'Save media from this post';
+      btn.style.cssText = 'position:absolute!important;top:10px!important;right:10px!important;z-index:2147483647!important;width:38px!important;height:38px!important;border-radius:999px!important;border:0!important;background:rgba(102,84,232,0.96)!important;color:#fff!important;display:flex!important;align-items:center!important;justify-content:center!important;box-shadow:0 4px 14px rgba(0,0,0,0.35)!important;cursor:pointer!important;pointer-events:auto!important;padding:0!important;margin:0!important;line-height:1!important;';
+      btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/></svg>';
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        openPostPanel(container);
+      }, true);
+      container.appendChild(btn);
+    };
+    const scan = () => {
+      state.scheduled = false;
+      try {
+        const found = new Set();
+        postSelectors.forEach((selector) => {
+          document.querySelectorAll(selector).forEach((el) => found.add(el));
+        });
+        let containers = Array.from(found).filter((el) => {
+          for (const other of found) {
+            if (other !== el && other.contains(el)) return false;
+          }
+          return true;
+        });
+        if (containers.length === 0) {
+          const mediaElements = document.querySelectorAll('main img, main video, body > div img, body > div video');
+          const fallback = [];
+          mediaElements.forEach((el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width >= 180 && r.height >= 160) fallback.push(el);
+          });
+          containers = fallback.slice(0, 24).map((el) => el.parentElement || el);
+        }
+        containers.forEach(addButton);
+      } catch (e) {}
+    };
+    const scheduleScan = () => {
+      if (state.scheduled) return;
+      state.scheduled = true;
+      setTimeout(scan, 250);
+    };
+    window.__grabbitScanOverlay = scheduleScan;
+    try {
+      const observer = new MutationObserver(scheduleScan);
+      const observeBody = () => {
+        if (document.body) observer.observe(document.body, { childList: true, subtree: true });
+        else setTimeout(observeBody, 500);
+      };
+      observeBody();
+    } catch (e) {}
+    window.addEventListener('scroll', scheduleScan, { passive: true });
+    window.addEventListener('resize', scheduleScan);
+    setInterval(scheduleScan, 1800);
+    scheduleScan();
+    return 'installed';
+  } catch (e) {
+    return 'error';
+  }
+})()
+"""

@@ -16,6 +16,11 @@
 # Okio references javax.annotation.Nullable, which is not on the Android classpath.
 -dontwarn javax.annotation.Nullable
 
+# Keep WebView JavaScript bridge callbacks used by the post overlay.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # If your project uses WebView with JS, uncomment the following
 # and specify the fully qualified class name to the JavaScript interface
 # class:
