@@ -30,7 +30,15 @@ enum class AppIcon(@param:DrawableRes val resId: Int) {
     ChevronUp(R.drawable.ic_chevron_up),
     Globe(R.drawable.ic_globe),
     Copy(R.drawable.ic_copy),
-    AutoRenew(R.drawable.ic_autorenew)
+    AutoRenew(R.drawable.ic_autorenew),
+    Search(R.drawable.ic_search),
+    Instagram(R.drawable.ic_instagram),
+    Facebook(R.drawable.ic_facebook),
+    YouTube(R.drawable.ic_youtube),
+    Pinterest(R.drawable.ic_pinterest),
+    TikTok(R.drawable.ic_tiktok),
+    X(R.drawable.ic_x),
+    Reddit(R.drawable.ic_reddit)
 }
 
 @Composable

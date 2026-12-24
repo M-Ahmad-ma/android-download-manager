@@ -2,6 +2,7 @@ package com.example.myapplication.ui
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.animation.AnimatedContent
@@ -10,8 +11,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,11 +42,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -58,7 +65,6 @@ import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
 import com.example.myapplication.ui.components.BrandMark
 import com.example.myapplication.ui.components.LoadingState
-import com.example.myapplication.ui.components.PlatformBadge
 import com.example.myapplication.ui.components.PostSaverTextField
 import com.example.myapplication.ui.components.PrimaryButton
 import com.example.myapplication.ui.components.SecondaryButton
@@ -205,7 +211,14 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
         when (current) {
             is UrlUiState.Start -> StartScreen(
                 onOpen = { openLink(it) },
-                onOpenDownloads = { screen = UrlUiState.Downloads }
+                onOpenDownloads = { screen = UrlUiState.Downloads },
+                onOpenBrowser = { browserUrl ->
+                    screen = UrlUiState.Browser(
+                        url = browserUrl,
+                        targetSite = null,
+                        notice = null
+                    )
+                }
             )
             is UrlUiState.Checking -> CheckingScreen(
                 site = current.site,
@@ -260,10 +273,68 @@ private fun readClipboardUrl(context: Context): String? {
     return normalizePageUrl(cleanUserInputUrl(extracted))
 }
 
+private data class BrowserShortcut(
+    val label: String,
+    val icon: AppIcon,
+    val url: String,
+    val color: Color
+)
+
+private val BROWSER_SHORTCUTS = listOf(
+    BrowserShortcut("Instagram", AppIcon.Instagram, "https://www.instagram.com/", Color(0xFFE1306C)),
+    BrowserShortcut("Facebook", AppIcon.Facebook, "https://www.facebook.com/", Color(0xFF1877F2)),
+    BrowserShortcut("YouTube", AppIcon.YouTube, "https://m.youtube.com/", Color(0xFFFF0000)),
+    BrowserShortcut("Pinterest", AppIcon.Pinterest, "https://www.pinterest.com/", Color(0xFFE60023)),
+    BrowserShortcut("TikTok", AppIcon.TikTok, "https://www.tiktok.com/", Color(0xFF111111)),
+    BrowserShortcut("X", AppIcon.X, "https://x.com/", Color(0xFF111111)),
+    BrowserShortcut("Reddit", AppIcon.Reddit, "https://www.reddit.com/", Color(0xFFFF4500)),
+    BrowserShortcut("Google", AppIcon.Search, "https://www.google.com/", Color(0xFF4285F4))
+)
+
+@Composable
+private fun BrowserShortcutItem(
+    shortcut: BrowserShortcut,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = AppTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(AppShapes.input))
+            .clickable(onClick = onClick)
+            .padding(vertical = AppSpacing.xs),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(shortcut.color),
+            contentAlignment = Alignment.Center
+        ) {
+            AppIconView(
+                icon = shortcut.icon,
+                contentDescription = shortcut.label,
+                modifier = Modifier.size(28.dp),
+                tint = Color.White
+            )
+        }
+        Spacer(Modifier.height(AppSpacing.xxs))
+        Text(
+            text = shortcut.label,
+            style = AppTheme.typography.labelSmall,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @Composable
 fun StartScreen(
     onOpen: (String) -> Unit,
-    onOpenDownloads: () -> Unit = {}
+    onOpenDownloads: () -> Unit = {},
+    onOpenBrowser: (String) -> Unit = onOpen
 ) {
     val context = LocalContext.current
     val colors = AppTheme.colors
@@ -316,10 +387,17 @@ fun StartScreen(
     }
 
     fun submit() {
-        if (text.isBlank()) return
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return
         keyboardController?.hide()
         focusManager.clearFocus()
-        onOpen(text)
+        val link = extractUrlFromText(trimmed)
+        if (link != null) {
+            onOpen(link)
+        } else {
+            val searchUrl = "https://www.google.com/search?q=${Uri.encode(trimmed)}"
+            onOpenBrowser(searchUrl)
+        }
     }
 
     val isAutoFilled = text.isNotBlank() && text == lastAutoFilledUrl
@@ -351,16 +429,16 @@ fun StartScreen(
             }
         }
 
-        Spacer(Modifier.height(AppSpacing.xxxl))
+        Spacer(Modifier.height(AppSpacing.xl))
         Text(
-            text = "Save media\nfrom any link.",
+            text = "Search or paste\nany link.",
             style = AppTheme.typography.displayLarge,
             color = colors.textPrimary
         )
         Spacer(Modifier.height(AppSpacing.sm))
         Text(
-            text = "Paste a link from YouTube, Pinterest, Facebook, Instagram, TikTok, X, " +
-                "Reddit or any website. Supported links resolve straight to the post's media.",
+            text = "Search the web or open your favorite social apps in Grabbit's built-in " +
+                "browser, then tap the download button on any post.",
             style = AppTheme.typography.bodyLarge,
             color = colors.textSecondary
         )
@@ -371,7 +449,7 @@ fun StartScreen(
             contentPadding = PaddingValues(AppSpacing.md)
         ) {
             Text(
-                text = "PASTE A LINK",
+                text = "SEARCH OR PASTE A LINK",
                 style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
                 color = colors.textSecondary
             )
@@ -385,8 +463,8 @@ fun StartScreen(
                     }
                 },
 
-                placeholder = "Paste a video or image link",
-                leadingIcon = AppIcon.Link,
+                placeholder = "Search the web or paste a link",
+                leadingIcon = AppIcon.Search,
                 trailingContent = {
                     if (text.isNotBlank()) {
                         SmallIconButton(
@@ -409,7 +487,7 @@ fun StartScreen(
                     }
                 },
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
+                    keyboardType = KeyboardType.Text,
                     imeAction = ImeAction.Go
                 ),
                 keyboardActions = KeyboardActions(onGo = { submit() })
@@ -424,53 +502,51 @@ fun StartScreen(
             }
             Spacer(Modifier.height(AppSpacing.md))
             PrimaryButton(
-                text = "Open Link",
+                text = "Search or Open",
                 onClick = { submit() },
                 enabled = text.isNotBlank(),
-                icon = AppIcon.ArrowForward
+                icon = AppIcon.Search
             )
         }
 
+        Spacer(Modifier.height(AppSpacing.xl))
+        Text(
+            text = "OPEN IN BROWSER",
+            style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+            color = colors.textSecondary
+        )
+        Spacer(Modifier.height(AppSpacing.xxs))
+        Text(
+            text = "Tap an app to browse posts and save media from them.",
+            style = AppTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
         Spacer(Modifier.height(AppSpacing.sm))
+        BROWSER_SHORTCUTS.chunked(4).forEach { rowShortcuts ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+            ) {
+                rowShortcuts.forEach { shortcut ->
+                    BrowserShortcutItem(
+                        shortcut = shortcut,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onOpenBrowser(shortcut.url) }
+                    )
+                }
+                repeat(4 - rowShortcuts.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(AppSpacing.lg))
         SecondaryButton(
             text = "See downloaded media",
             onClick = onOpenDownloads,
             icon = AppIcon.Image
         )
-
         Spacer(Modifier.height(AppSpacing.xl))
-        Text(
-            text = "SUPPORTED PLATFORMS",
-            style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
-            color = colors.textSecondary
-        )
-        Spacer(Modifier.height(AppSpacing.xs))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-        ) {
-            PlatformBadge(site = SupportedSite.YOUTUBE)
-            PlatformBadge(site = SupportedSite.PINTEREST)
-            PlatformBadge(site = SupportedSite.FACEBOOK)
-        }
-        Spacer(Modifier.height(AppSpacing.xs))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            AppIconView(
-                icon = AppIcon.Globe,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.textSecondary
-            )
-            Spacer(Modifier.width(AppSpacing.xxs))
-            Text(
-                text = "Other websites open in the built-in browser with media discovery.",
-                style = AppTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-        }
-        Spacer(Modifier.height(AppSpacing.xxl))
     }
 }
 
