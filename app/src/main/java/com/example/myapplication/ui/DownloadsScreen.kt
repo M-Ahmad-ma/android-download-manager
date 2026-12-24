@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -17,10 +18,12 @@ import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
@@ -77,10 +81,11 @@ import com.example.myapplication.download.requiredMediaReadPermissions
 import com.example.myapplication.security.BiometricAuth
 import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
+import com.example.myapplication.ui.components.BiometricPromptDialog
 import com.example.myapplication.ui.components.EmptyState
 import com.example.myapplication.ui.components.IconActionButton
+import com.example.myapplication.ui.components.PrimaryButton
 import com.example.myapplication.ui.components.SecondaryButton
-import com.example.myapplication.ui.components.SmallIconButton
 import com.example.myapplication.ui.components.TextActionButton
 import com.example.myapplication.ui.theme.AppShapes
 import com.example.myapplication.ui.theme.AppSpacing
@@ -95,6 +100,12 @@ import java.util.Locale
 
 private enum class DownloadsTab { DOWNLOADS, LOCKED }
 
+private data class PendingBiometricRequest(
+    val title: String,
+    val subtitle: String,
+    val onSuccess: () -> Unit
+)
+
 @Composable
 fun DownloadsScreen(onExit: () -> Unit) {
     val context = LocalContext.current
@@ -108,6 +119,10 @@ fun DownloadsScreen(onExit: () -> Unit) {
     var refreshKey by remember { mutableStateOf(0) }
     var selectedItem by remember { mutableStateOf<DownloadedMediaItem?>(null) }
     var selectedVaultItem by remember { mutableStateOf<VaultItem?>(null) }
+    var vaultUnlocked by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingBiometric by remember { mutableStateOf<PendingBiometricRequest?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -124,10 +139,23 @@ fun DownloadsScreen(onExit: () -> Unit) {
             onDispose { }
         } else {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    val granted = hasMediaReadPermission(context)
-                    hasPermission = granted
-                    if (granted) refreshKey++
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        val granted = hasMediaReadPermission(context)
+                        hasPermission = granted
+                        if (granted) refreshKey++
+                    }
+                    Lifecycle.Event.ON_STOP -> {
+                        if (selectedTab == DownloadsTab.LOCKED || vaultUnlocked) {
+                            selectedTab = DownloadsTab.DOWNLOADS
+                            vaultUnlocked = false
+                        }
+                        if (selectedVaultItem != null) {
+                            selectedItem = null
+                            selectedVaultItem = null
+                        }
+                    }
+                    else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -152,38 +180,56 @@ fun DownloadsScreen(onExit: () -> Unit) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
-    fun lockMediaItem(item: DownloadedMediaItem) {
-        BiometricAuth.authenticate(
-            context = context,
-            title = "Lock media",
-            subtitle = "Confirm fingerprint to move this item to the private vault",
-            onSuccess = {
-                scope.launch {
-                    PrivateVault.lockMedia(context, item)
-                        .onSuccess {
-                            refreshKey++
-                            showMessage("Moved to Locked")
-                        }
-                        .onFailure { error ->
-                            showMessage(error.message ?: "Could not lock this item")
-                        }
-                }
-            },
-            onError = { message -> showMessage(message) }
-        )
+    fun requestAuth(
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit
+    ) {
+        pendingBiometric = PendingBiometricRequest(title, subtitle, onSuccess)
     }
 
-    fun openVaultItem(item: VaultItem) {
-        BiometricAuth.authenticate(
-            context = context,
-            title = if (item.isVideo) "Unlock video" else "Unlock image",
-            subtitle = "Confirm fingerprint to view this locked item",
-            onSuccess = {
-                selectedVaultItem = item
-                selectedItem = item.toMediaItem()
-            },
-            onError = { message -> showMessage(message) }
-        )
+    fun lockSelectedItems(itemsToLock: List<DownloadedMediaItem>) {
+        if (itemsToLock.isEmpty()) return
+        val count = itemsToLock.size
+        requestAuth(
+            title = if (count == 1) "Lock 1 item" else "Lock $count items",
+            subtitle = "Confirm fingerprint to move the selected media into the private vault"
+        ) {
+            scope.launch {
+                var moved = 0
+                var failed = 0
+                var lastError = ""
+                itemsToLock.forEach { item ->
+                    PrivateVault.lockMedia(context, item)
+                        .onSuccess { moved++ }
+                        .onFailure { error ->
+                            failed++
+                            lastError = error.message.orEmpty()
+                        }
+                }
+                selectionMode = false
+                selectedUris = emptySet()
+                refreshKey++
+                val message = when {
+                    moved > 0 && failed > 0 -> "Locked $moved item(s) • $failed failed"
+                    moved > 0 -> if (moved == 1) "Moved 1 item to Locked" else "Moved $moved items to Locked"
+                    else -> lastError.ifBlank { "Could not lock selected media" }
+                }
+                showMessage(message)
+            }
+        }
+    }
+
+    fun openLockedVault() {
+        requestAuth(
+            title = "Unlock locked vault",
+            subtitle = "Confirm fingerprint to view your locked images and videos"
+        ) {
+            vaultUnlocked = true
+            selectedTab = DownloadsTab.LOCKED
+            selectionMode = false
+            selectedUris = emptySet()
+        }
     }
 
     fun unlockVaultItem(item: VaultItem) {
@@ -202,10 +248,16 @@ fun DownloadsScreen(onExit: () -> Unit) {
     }
 
     BackHandler {
-        if (selectedTab == DownloadsTab.LOCKED) {
-            selectedTab = DownloadsTab.DOWNLOADS
-        } else {
-            onExit()
+        when {
+            selectedTab == DownloadsTab.LOCKED -> {
+                selectedTab = DownloadsTab.DOWNLOADS
+                vaultUnlocked = false
+            }
+            selectionMode -> {
+                selectionMode = false
+                selectedUris = emptySet()
+            }
+            else -> onExit()
         }
     }
 
@@ -241,6 +293,15 @@ fun DownloadsScreen(onExit: () -> Unit) {
                     color = colors.textSecondary
                 )
             }
+            if (selectedTab == DownloadsTab.DOWNLOADS && hasPermission && !items.isNullOrEmpty()) {
+                TextActionButton(
+                    text = if (selectionMode) "Done" else "Select",
+                    onClick = {
+                        selectionMode = !selectionMode
+                        if (!selectionMode) selectedUris = emptySet()
+                    }
+                )
+            }
             if (selectedTab == DownloadsTab.LOCKED || hasPermission) {
                 IconActionButton(
                     icon = AppIcon.Refresh,
@@ -265,7 +326,12 @@ fun DownloadsScreen(onExit: () -> Unit) {
                 icon = AppIcon.Image,
                 selected = selectedTab == DownloadsTab.DOWNLOADS,
                 modifier = Modifier.weight(1f),
-                onClick = { selectedTab = DownloadsTab.DOWNLOADS }
+                onClick = {
+                    selectedTab = DownloadsTab.DOWNLOADS
+                    vaultUnlocked = false
+                    selectionMode = false
+                    selectedUris = emptySet()
+                }
             )
             DownloadsTabChip(
                 label = "Locked",
@@ -273,13 +339,80 @@ fun DownloadsScreen(onExit: () -> Unit) {
                 icon = AppIcon.Lock,
                 selected = selectedTab == DownloadsTab.LOCKED,
                 modifier = Modifier.weight(1f),
-                onClick = { selectedTab = DownloadsTab.LOCKED }
+                onClick = {
+                    if (selectedTab != DownloadsTab.LOCKED || !vaultUnlocked) {
+                        openLockedVault()
+                    }
+                }
             )
         }
 
         Spacer(Modifier.height(AppSpacing.sm))
 
-        if (selectedTab == DownloadsTab.LOCKED) {
+        if (selectedTab == DownloadsTab.DOWNLOADS && selectionMode) {
+            val mediaItems = items.orEmpty()
+            val allSelected = mediaItems.isNotEmpty() && mediaItems.all {
+                it.uri.toString() in selectedUris
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AppSpacing.screenHorizontal),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${selectedUris.size} selected",
+                    style = AppTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextActionButton(
+                    text = if (allSelected) "Select none" else "Select all",
+                    onClick = {
+                        selectedUris = if (allSelected) {
+                            emptySet()
+                        } else {
+                            mediaItems.map { it.uri.toString() }.toSet()
+                        }
+                    }
+                )
+            }
+            Spacer(Modifier.height(AppSpacing.xs))
+            PrimaryButton(
+                text = when {
+                    selectedUris.isEmpty() -> "Select items to lock"
+                    selectedUris.size == 1 -> "Lock 1 item"
+                    else -> "Lock ${selectedUris.size} items"
+                },
+                onClick = {
+                    lockSelectedItems(
+                        mediaItems.filter { it.uri.toString() in selectedUris }
+                    )
+                },
+                enabled = selectedUris.isNotEmpty(),
+                icon = AppIcon.Lock,
+                modifier = Modifier.padding(horizontal = AppSpacing.screenHorizontal)
+            )
+            Spacer(Modifier.height(AppSpacing.sm))
+        }
+
+        if (selectedTab == DownloadsTab.LOCKED && !vaultUnlocked) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = AppSpacing.screenHorizontal),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                EmptyState(
+                    icon = AppIcon.Lock,
+                    title = "Locked vault",
+                    message = "Confirm your fingerprint to view locked images and videos.",
+                    actionLabel = "Unlock with fingerprint",
+                    onAction = { openLockedVault() }
+                )
+            }
+        } else if (selectedTab == DownloadsTab.LOCKED) {
             when {
                 vaultItems == null -> {
                     Box(
@@ -333,9 +466,12 @@ fun DownloadsScreen(onExit: () -> Unit) {
                         verticalItemSpacing = AppSpacing.sm
                     ) {
                         items(locked, key = { it.id }) { item ->
-                            LockedMediaCard(
+                            VaultMediaCard(
                                 item = item,
-                                onClick = { openVaultItem(item) }
+                                onClick = {
+                                    selectedVaultItem = item
+                                    selectedItem = item.toMediaItem()
+                                }
                             )
                         }
                     }
@@ -419,18 +555,49 @@ fun DownloadsScreen(onExit: () -> Unit) {
                     verticalItemSpacing = AppSpacing.sm
                 ) {
                     items(mediaItems, key = { it.uri.toString() }) { item ->
+                        val uri = item.uri.toString()
+                        val isSelected = uri in selectedUris
                         DownloadedMediaCard(
                             item = item,
+                            selected = isSelected,
+                            selectionMode = selectionMode,
                             onClick = {
-                                selectedVaultItem = null
-                                selectedItem = item
+                                if (selectionMode) {
+                                    selectedUris = if (isSelected) {
+                                        selectedUris - uri
+                                    } else {
+                                        selectedUris + uri
+                                    }
+                                } else {
+                                    selectedVaultItem = null
+                                    selectedItem = item
+                                }
                             },
-                            onLock = { lockMediaItem(item) }
+                            onLongClick = {
+                                selectionMode = true
+                                selectedUris = if (uri in selectedUris) {
+                                    selectedUris
+                                } else {
+                                    selectedUris + uri
+                                }
+                            }
                         )
                     }
                 }
             }
         }
+    }
+
+    pendingBiometric?.let { request ->
+        BiometricPromptDialog(
+            title = request.title,
+            subtitle = request.subtitle,
+            onCancel = { pendingBiometric = null },
+            onAuthenticated = {
+                pendingBiometric = null
+                request.onSuccess()
+            }
+        )
     }
 
     selectedItem?.let { item ->
@@ -486,13 +653,78 @@ private fun DownloadsTabChip(
 }
 
 @Composable
-private fun LockedMediaCard(
+private fun SelectionBadge(
+    selected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(
+                if (selected) colors.primary else colors.mediaBackground.copy(alpha = 0.55f)
+            )
+            .border(
+                width = 1.5.dp,
+                color = if (selected) colors.primary else colors.mediaTextPrimary,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            AppIconView(
+                icon = AppIcon.Check,
+                contentDescription = "Selected",
+                modifier = Modifier.size(16.dp),
+                tint = colors.onPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoBadge(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(AppShapes.smallControl),
+        color = colors.mediaBackground.copy(alpha = 0.78f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppIconView(
+                icon = AppIcon.Play,
+                contentDescription = null,
+                modifier = Modifier.size(12.dp),
+                tint = colors.mediaTextPrimary
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = text,
+                style = AppTheme.typography.labelSmall,
+                color = colors.mediaTextPrimary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun VaultMediaCard(
     item: VaultItem,
     onClick: () -> Unit
 ) {
     val colors = AppTheme.colors
     val shape = RoundedCornerShape(AppShapes.thumbnail)
-    val title = if (item.isVideo) "Locked video" else "Locked image"
+    val mediaItem = remember(item.id) { item.toMediaItem() }
+    var measuredRatio by remember(item.id) { mutableStateOf<Float?>(null) }
+    val aspectRatio = measuredRatio?.coerceIn(0.5f, 2.5f) ?: 1f
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -502,30 +734,32 @@ private fun LockedMediaCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
+                .aspectRatio(aspectRatio)
                 .clip(shape)
                 .background(colors.mediaSurface)
-                .border(1.dp, colors.mediaBorder, shape),
-            contentAlignment = Alignment.Center
+                .border(1.dp, colors.mediaBorder, shape)
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                AppIconView(
-                    icon = AppIcon.Lock,
-                    contentDescription = "Locked media",
-                    modifier = Modifier.size(30.dp),
-                    tint = colors.mediaTextPrimary
-                )
-                Spacer(Modifier.height(AppSpacing.xxs))
-                Text(
-                    text = "Tap to unlock",
-                    style = AppTheme.typography.labelSmall,
-                    color = colors.mediaTextSecondary
+            DownloadedThumbnail(
+                item = mediaItem,
+                modifier = Modifier.fillMaxSize(),
+                onImageSize = { width, height ->
+                    if (width > 0 && height > 0) {
+                        measuredRatio = width.toFloat() / height.toFloat()
+                    }
+                }
+            )
+            if (item.isVideo) {
+                VideoBadge(
+                    text = "VIDEO",
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(AppSpacing.xs)
                 )
             }
         }
         Spacer(Modifier.height(AppSpacing.xs))
         Text(
-            text = title,
+            text = item.displayName,
             style = AppTheme.typography.bodyMedium,
             color = colors.textPrimary,
             maxLines = 1,
@@ -543,11 +777,14 @@ private fun LockedMediaCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DownloadedMediaCard(
     item: DownloadedMediaItem,
+    selected: Boolean,
+    selectionMode: Boolean,
     onClick: () -> Unit,
-    onLock: () -> Unit
+    onLongClick: () -> Unit
 ) {
     val colors = AppTheme.colors
     val shape = RoundedCornerShape(AppShapes.thumbnail)
@@ -555,11 +792,15 @@ private fun DownloadedMediaCard(
     val aspectRatio = item.aspectRatio
         ?: measuredRatio?.coerceIn(0.5f, 2.5f)
         ?: 1f
+    val isHighlighted = selectionMode && selected
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
         Box(
             modifier = Modifier
@@ -567,7 +808,11 @@ private fun DownloadedMediaCard(
                 .aspectRatio(aspectRatio)
                 .clip(shape)
                 .background(colors.mediaSurface)
-                .border(1.dp, colors.mediaBorder, shape)
+                .border(
+                    width = if (isHighlighted) 2.dp else 1.dp,
+                    color = if (isHighlighted) colors.primary else colors.mediaBorder,
+                    shape = shape
+                )
         ) {
             DownloadedThumbnail(
                 item = item,
@@ -578,43 +823,21 @@ private fun DownloadedMediaCard(
                     }
                 }
             )
-            SmallIconButton(
-                icon = AppIcon.Lock,
-                contentDescription = "Lock ${item.displayName}",
-                onClick = onLock,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(AppSpacing.xxs),
-                tint = colors.mediaTextPrimary,
-                backgroundColor = colors.mediaBackground.copy(alpha = 0.72f)
-            )
+            if (selectionMode) {
+                SelectionBadge(
+                    selected = selected,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(AppSpacing.xs)
+                )
+            }
             if (item.isVideo) {
-                Surface(
+                VideoBadge(
+                    text = formatDuration(item.durationMs) ?: "VIDEO",
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(AppSpacing.xs),
-                    shape = RoundedCornerShape(AppShapes.smallControl),
-                    color = colors.mediaBackground.copy(alpha = 0.78f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppIconView(
-                            icon = AppIcon.Play,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp),
-                            tint = colors.mediaTextPrimary
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = formatDuration(item.durationMs) ?: "VIDEO",
-                            style = AppTheme.typography.labelSmall,
-                            color = colors.mediaTextPrimary,
-                            maxLines = 1
-                        )
-                    }
-                }
+                        .padding(AppSpacing.xs)
+                )
             }
         }
         Spacer(Modifier.height(AppSpacing.xs))
@@ -674,7 +897,39 @@ private fun DownloadedThumbnail(
     }
 }
 
+private fun openMediaStream(context: Context, uri: Uri): java.io.InputStream? {
+    if (uri.scheme == "file") {
+        val path = uri.path ?: return null
+        return runCatching { File(path).inputStream() }.getOrNull()
+    }
+    return runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+}
+
+private fun loadVideoFrame(path: String): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(path)
+        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+    } catch (e: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
 private fun loadMediaThumbnail(context: Context, item: DownloadedMediaItem): Bitmap? {
+    if (item.uri.scheme == "file") {
+        val path = item.uri.path
+        if (!path.isNullOrBlank()) {
+            return runCatching {
+                if (item.isVideo) {
+                    loadVideoFrame(path)
+                } else {
+                    decodeSampledFromUri(context, item.uri, 512)
+                }
+            }.getOrNull()
+        }
+    }
     val resolver = context.contentResolver
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         runCatching {
@@ -697,9 +952,8 @@ private fun loadMediaThumbnail(context: Context, item: DownloadedMediaItem): Bit
 }
 
 private fun decodeSampledFromUri(context: Context, uri: Uri, requestedSize: Int): Bitmap? {
-    val resolver = context.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { stream ->
+    openMediaStream(context, uri)?.use { stream ->
         BitmapFactory.decodeStream(stream, null, bounds)
     } ?: return null
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -710,7 +964,7 @@ private fun decodeSampledFromUri(context: Context, uri: Uri, requestedSize: Int)
         sampleSize *= 2
     }
     val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    return resolver.openInputStream(uri)?.use { stream ->
+    return openMediaStream(context, uri)?.use { stream ->
         BitmapFactory.decodeStream(stream, null, options)
     }
 }
@@ -718,7 +972,11 @@ private fun decodeSampledFromUri(context: Context, uri: Uri, requestedSize: Int)
 private fun loadFullImage(context: Context, item: DownloadedMediaItem): Bitmap? {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         runCatching {
-            val source = ImageDecoder.createSource(context.contentResolver, item.uri)
+            val source = if (item.uri.scheme == "file") {
+                ImageDecoder.createSource(File(item.uri.path.orEmpty()))
+            } else {
+                ImageDecoder.createSource(context.contentResolver, item.uri)
+            }
             return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 val width = info.size.width

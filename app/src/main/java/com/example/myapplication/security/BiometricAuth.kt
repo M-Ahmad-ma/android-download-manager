@@ -16,15 +16,15 @@ object BiometricAuth {
         subtitle: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
-    ) {
+    ): CancellationSignal? {
         val activity = findActivity(context)
         if (activity == null) {
             onError("Could not open fingerprint prompt")
-            return
+            return null
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             onError("Fingerprint lock requires Android 9 or newer")
-            return
+            return null
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val manager = activity.getSystemService(BiometricManager::class.java)
@@ -33,14 +33,14 @@ object BiometricAuth {
             ) == BiometricManager.BIOMETRIC_SUCCESS
             if (!canAuthenticate) {
                 onError("Set up a fingerprint or screen lock to use locked media")
-                return
+                return null
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             @Suppress("DEPRECATION")
             val status = activity.getSystemService(BiometricManager::class.java)?.canAuthenticate()
             if (status != BiometricManager.BIOMETRIC_SUCCESS) {
                 onError("Set up a fingerprint or screen lock to use locked media")
-                return
+                return null
             }
         }
 
@@ -53,10 +53,11 @@ object BiometricAuth {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
         }
+        val cancellationSignal = CancellationSignal()
         runCatching {
             val prompt = builder.build()
             prompt.authenticate(
-                CancellationSignal(),
+                cancellationSignal,
                 executor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(
@@ -75,6 +76,7 @@ object BiometricAuth {
         }.onFailure { error ->
             onError(error.message ?: "Fingerprint authentication unavailable")
         }
+        return cancellationSignal
     }
 
     private tailrec fun findActivity(context: Context?): Activity? = when (context) {
