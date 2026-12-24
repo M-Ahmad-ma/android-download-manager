@@ -758,11 +758,32 @@ fun InAppBrowser(
                                 )
                                 // Popup windows (login buttons often use target=_blank) are routed
                                 // back into the main browser so the user sees the page.
-                                val popup = WebView(main.context).apply {
+                                val popup = WebView(main.context)
+                                val popupForwarded = AtomicBoolean(false)
+                                fun forwardPopupUrl(popupView: WebView?, target: String?) {
+                                    if (target.isNullOrBlank()) return
+                                    if (!target.startsWith("http://", ignoreCase = true) &&
+                                        !target.startsWith("https://", ignoreCase = true)
+                                    ) return
+                                    if (!popupForwarded.compareAndSet(false, true)) return
+                                    Log.d(TAG, "Popup URL opened in main browser: $target")
+                                    main.post {
+                                        main.loadUrl(target)
+                                        runCatching { popupView?.stopLoading() }
+                                        runCatching { popupView?.destroy() }
+                                    }
+                                }
+                                popup.apply {
                                     settings.userAgentString = chromeLikeUserAgent(context)
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
-                                    settings.javaScriptCanOpenWindowsAutomatically = true
+                                                settings.javaScriptCanOpenWindowsAutomatically = true
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    settings.setSupportMultipleWindows(true)
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
                                             popupView: WebView?,
@@ -774,14 +795,28 @@ fun InAppBrowser(
                                                         target.startsWith("https://", ignoreCase = true)
                                                     )
                                             ) {
-                                                Log.d(TAG, "Popup URL opened in main browser: $target")
-                                                main.post {
-                                                    main.loadUrl(target)
-                                                    runCatching { popupView?.destroy() }
-                                                }
+                                                forwardPopupUrl(popupView, target)
                                                 return true
                                             }
                                             return false
+                                        }
+
+                                        override fun onPageStarted(
+                                            popupView: WebView?,
+                                            loadedUrl: String?,
+                                            favicon: Bitmap?
+                                        ) {
+                                            super.onPageStarted(popupView, loadedUrl, favicon)
+                                            forwardPopupUrl(popupView, loadedUrl ?: popupView?.url)
+                                        }
+
+                                        override fun doUpdateVisitedHistory(
+                                            popupView: WebView?,
+                                            visitedUrl: String?,
+                                            isReload: Boolean
+                                        ) {
+                                            super.doUpdateVisitedHistory(popupView, visitedUrl, isReload)
+                                            forwardPopupUrl(popupView, visitedUrl ?: popupView?.url)
                                         }
                                     }
                                 }
