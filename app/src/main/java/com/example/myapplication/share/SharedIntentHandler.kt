@@ -12,7 +12,10 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import com.example.myapplication.ShareSheetActivity
 import com.example.myapplication.util.TAG
+import com.example.myapplication.util.cleanUserInputUrl
+import com.example.myapplication.util.normalizePageUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,22 +58,92 @@ internal fun handleIncomingIntent(
                 mime.startsWith("image/") || mime.startsWith("video/")
             }
         )
+    val sharedTextUrl = extractSharedUrl(intent)
     if (isMediaShare) {
-        onLinkReceived("")
-        saveSharedMedia(activity, uris, type)
+        if (sharedTextUrl.isNotBlank()) {
+            // Social apps often share a post preview image/video together with the post link.
+            // Prefer resolving the shared post link instead of only saving the preview.
+            val shareIntent = Intent(activity, ShareSheetActivity::class.java).apply {
+                action = Intent.ACTION_SEND
+                setType("text/plain")
+                putExtra(Intent.EXTRA_TEXT, sharedTextUrl)
+            }
+            activity.startActivity(shareIntent)
+        } else {
+            onLinkReceived("")
+            saveSharedMedia(activity, uris, type)
+        }
     } else {
-        onLinkReceived(extractSharedUrl(intent))
+        onLinkReceived(sharedTextUrl)
     }
 }
 
+private val SHARED_HTTP_URL_REGEX =
+    Regex("(?:https?://|www\\.)[^\\s<>\"']+", RegexOption.IGNORE_CASE)
+private val SHARED_BARE_URL_REGEX =
+    Regex("(?<![\\w./])(?:[A-Za-z0-9-]+\\.)+(?:[A-Za-z]{2,})(?:/[^\\s<>\"']*)?", RegexOption.IGNORE_CASE)
+
+private fun findUrlInSharedText(text: String): String? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return null
+    val httpMatch = SHARED_HTTP_URL_REGEX.find(trimmed)?.value
+    if (httpMatch != null) {
+        val cleaned = cleanUserInputUrl(httpMatch)
+        return normalizePageUrl(cleaned).takeIf { it.isNotBlank() }
+    }
+    val bareMatch = SHARED_BARE_URL_REGEX.find(trimmed)?.value
+    if (bareMatch != null) {
+        val cleaned = cleanUserInputUrl(bareMatch)
+        return normalizePageUrl(cleaned).takeIf { it.isNotBlank() }
+    }
+    return null
+}
+
+@Suppress("DEPRECATION")
 internal fun extractSharedUrl(intent: Intent?): String {
     if (intent == null) return ""
-    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-    if (sharedText.isNotEmpty()) {
-        val match = Regex("https?://\\S+").find(sharedText)
-        return (match?.value ?: sharedText).trim()
+    val texts = mutableListOf<String>()
+
+    fun addText(value: CharSequence?) {
+        val text = value?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty()) texts += text
     }
-    return intent.dataString?.trim().orEmpty()
+
+    addText(runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT) }.getOrNull())
+    addText(runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull())
+    runCatching {
+        intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)?.forEach { addText(it) }
+    }
+    runCatching {
+        intent.getStringArrayListExtra(Intent.EXTRA_TEXT)?.forEach { addText(it) }
+    }
+    addText(runCatching { intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT) }.getOrNull())
+    addText(intent.dataString)
+    intent.clipData?.let { clip ->
+        for (index in 0 until clip.itemCount) {
+            val item = clip.getItemAt(index)
+            addText(item.text)
+            addText(item.htmlText)
+            addText(item.uri?.toString())
+            addText(runCatching { item.intent?.dataString }.getOrNull())
+        }
+    }
+    runCatching {
+        intent.extras?.keySet()?.forEach { key ->
+            when (val value = intent.extras?.get(key)) {
+                is CharSequence -> addText(value)
+                is Array<*> -> value.forEach { if (it is CharSequence) addText(it) }
+                is ArrayList<*> -> value.forEach { if (it is CharSequence) addText(it) }
+                else -> Unit
+            }
+        }
+    }
+
+    for (text in texts) {
+        val direct = findUrlInSharedText(text)
+        if (direct != null) return direct
+    }
+    return texts.firstOrNull().orEmpty()
 }
 
 @Suppress("DEPRECATION")

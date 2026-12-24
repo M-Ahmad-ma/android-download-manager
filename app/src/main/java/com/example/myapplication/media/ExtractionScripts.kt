@@ -478,7 +478,11 @@ internal const val POST_OVERLAY_JS = """
       return 'already';
     }
     window.__grabbitOverlayInstalled = true;
-    const state = { scheduled: false };
+    const state = { scheduled: false, positioned: false };
+    const entries = [];
+    let layer = null;
+    const attachedTargets = new WeakMap();
+    const postOverlayContainers = new WeakMap();
     const postSelectors = [
       'article',
       '[role="article"]',
@@ -493,6 +497,9 @@ internal const val POST_OVERLAY_JS = """
       'div[data-testid="pinWrapper"]',
       'div[data-testid="masonry-item"]'
     ];
+    const postSelector = postSelectors.join(',');
+    const skipMarkers = /(avatar|profile[ _-]?(pic|photo|image)|logo|favicon|emoji|sprite|badge|icon)/i;
+
     const decode = (u) => {
       if (!u || typeof u !== 'string') return '';
       let s = u.trim().replace(/&amp;/g, '&').split('\\/').join('/').replace(/\\u0026/gi, '&');
@@ -501,6 +508,29 @@ internal const val POST_OVERLAY_JS = """
     };
     const isHttp = (u) => /^https?:\/\//i.test(u);
     const endsWithAny = (value, exts) => exts.some((ext) => value.endsWith(ext));
+
+    const ensureLayer = () => {
+      if (layer && layer.isConnected) return layer;
+      const existing = document.getElementById('grabbit-overlay-layer');
+      if (existing) existing.remove();
+      layer = document.createElement('div');
+      layer.id = 'grabbit-overlay-layer';
+      layer.style.cssText = 'position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;pointer-events:none!important;z-index:2147483647!important;overflow:visible!important;';
+      (document.documentElement || document.body).appendChild(layer);
+      return layer;
+    };
+
+    const isVisibleElement = (el) => {
+      if (!el || !el.isConnected) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) return false;
+      try {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return false;
+      } catch (e) {}
+      return true;
+    };
+
     const isBadImage = (u, img) => {
       const lower = (u || '').toLowerCase();
       const clean = lower.split('#')[0].split('?')[0];
@@ -510,16 +540,16 @@ internal const val POST_OVERLAY_JS = """
           lower.indexOf('profile_pic') !== -1 || lower.indexOf('profilepic') !== -1 ||
           lower.indexOf('2885-19') !== -1) return true;
       if (img) {
-        const marker = ((img.getAttribute('alt') || '') + ' ' + (img.getAttribute('aria-label') || '')).toLowerCase();
-        if (marker.indexOf('profile picture') !== -1 ||
-            marker.indexOf('profile photo') !== -1 ||
-            marker.indexOf('profile image') !== -1) return true;
+        const marker = ((img.getAttribute('alt') || '') + ' ' + (img.getAttribute('aria-label') || '') + ' ' +
+          (typeof img.className === 'string' ? img.className : '')).toLowerCase();
+        if (skipMarkers.test(marker)) return true;
         const w = img.naturalWidth || img.width || 0;
         const h = img.naturalHeight || img.height || 0;
-        if (w > 0 && h > 0 && (w < 110 || h < 110)) return true;
+        if (w > 0 && h > 0 && (w < 100 || h < 100)) return true;
       }
       return false;
     };
+
     const pickSrc = (img) => {
       const srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset');
       if (srcset) {
@@ -538,19 +568,23 @@ internal const val POST_OVERLAY_JS = """
         if (best) return best;
       }
       return img.currentSrc || img.src || img.getAttribute('data-src') ||
-        img.getAttribute('data-original') || img.getAttribute('data-lazy-src') || '';
+        img.getAttribute('data-original') || img.getAttribute('data-lazy-src') ||
+        img.getAttribute('data-url') || '';
     };
+
     const findPostUrl = (container) => {
       const patterns = [
-        /\/(?:p|reel|reels|tv)\/[A-Za-z0-9_-]+/i,
+        /\/(?:share\/)?(?:p|reel|reels|tv)\/[A-Za-z0-9_-]+/i,
         /\/status(?:es)?\/\d+/i,
         /\/video\/\d+/i,
         /\/pin\/\d+/i,
         /\/comments\/[A-Za-z0-9_-]+/i,
         /\/watch\?v=[A-Za-z0-9_-]+/i,
         /\/shorts\/[A-Za-z0-9_-]+/i,
-        /\/(?:posts|permalink|photos|media)\/[^/?#]+/i
+        /\/(?:posts|permalink|photos|media|post)\/[^/?#]+/i,
+        /\/share\/(?:p|r|v)\/[A-Za-z0-9_-]+/i
       ];
+      if (!container || !container.querySelectorAll) return '';
       const anchors = container.querySelectorAll('a[href]');
       for (const a of anchors) {
         try {
@@ -564,6 +598,7 @@ internal const val POST_OVERLAY_JS = """
       }
       return '';
     };
+
     const collectMedia = (container) => {
       const images = [];
       const videos = [];
@@ -576,14 +611,20 @@ internal const val POST_OVERLAY_JS = """
         if (seen[key]) return;
         if (list === images && isBadImage(u, null)) return;
         seen[key] = true;
-        if (list.length < 12) list.push(u);
+        if (list.length < 16) list.push(u);
       };
-      container.querySelectorAll('img').forEach((img) => {
+      const root = container || document;
+      root.querySelectorAll('img').forEach((img) => {
+        if (!isVisibleElement(img)) return;
+        const rect = img.getBoundingClientRect();
+        if (rect.width < 80 || rect.height < 80) return;
+        if (img.closest('header, nav, footer, aside, [role="banner"], [role="navigation"]')) return;
         const src = pickSrc(img);
         if (isBadImage(decode(src), img)) return;
         add(images, src);
       });
-      container.querySelectorAll('video').forEach((video) => {
+      root.querySelectorAll('video').forEach((video) => {
+        if (!isVisibleElement(video)) return;
         const direct = video.currentSrc || video.src || video.getAttribute('src') || '';
         if (direct && !direct.startsWith('blob:')) add(videos, direct);
         video.querySelectorAll('source[src], source[data-src]').forEach((source) => {
@@ -595,16 +636,36 @@ internal const val POST_OVERLAY_JS = """
           if (poster) add(images, poster);
         }
       });
-      container.querySelectorAll('a[href]').forEach((a) => {
+      root.querySelectorAll('a[href]').forEach((a) => {
         try {
           const u = new URL(a.getAttribute('href'), location.href).href;
           const clean = u.split('#')[0].split('?')[0].toLowerCase();
-          if (endsWithAny(clean, ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp'])) add(images, u);
-          if (endsWithAny(clean, ['.mp4', '.m4v', '.webm', '.mov'])) add(videos, u);
+          if (endsWithAny(clean, ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.mp4', '.m4v', '.webm', '.mov'])) {
+            if (a.getBoundingClientRect().width < 40 || a.getBoundingClientRect().height < 40) return;
+            if (endsWithAny(clean, ['.mp4', '.m4v', '.webm', '.mov'])) add(videos, u);
+            else add(images, u);
+          }
+        } catch (e) {}
+      });
+      root.querySelectorAll('[style*="background-image"]').forEach((el) => {
+        if (!isVisibleElement(el)) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 100 || rect.height < 100) return;
+        try {
+          const bg = window.getComputedStyle(el).backgroundImage;
+          const re = /url\(["']?(.*?)["']?\)/g;
+          let m;
+          let count = 0;
+          while ((m = re.exec(bg)) !== null && count < 4) {
+            count++;
+            const u = m[1];
+            if (u && !u.startsWith('data:')) add(images, u);
+          }
         } catch (e) {}
       });
       return { images: images, videos: videos };
     };
+
     const openPostPanel = (container) => {
       const media = collectMedia(container);
       const postUrl = findPostUrl(container);
@@ -620,31 +681,14 @@ internal const val POST_OVERLAY_JS = """
         }
       } catch (e) {}
     };
-    const hasOverlayButton = (container) => {
-      const children = container.children || [];
-      for (let i = 0; i < children.length; i++) {
-        const child = children[i];
-        if (child && child.getAttribute && child.getAttribute('data-grabbit-btn') === '1') return true;
-      }
-      return false;
-    };
-    const addButton = (container) => {
-      if (!container || container.nodeType !== 1) return;
-      if (container.closest('header, nav, footer, [role="banner"], [role="navigation"]')) return;
-      const rect = container.getBoundingClientRect();
-      if (rect.width < 140 || rect.height < 110) return;
-      try {
-        const style = window.getComputedStyle(container);
-        if (style.display === 'none' || style.visibility === 'hidden') return;
-        if (style.position === 'static') container.style.position = 'relative';
-      } catch (e) {}
-      if (hasOverlayButton(container)) return;
+
+    const createButton = (target, container) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.setAttribute('data-grabbit-btn', '1');
       btn.setAttribute('aria-label', 'Save media from this post');
       btn.title = 'Save media from this post';
-      btn.style.cssText = 'position:absolute!important;top:10px!important;right:10px!important;z-index:2147483647!important;width:38px!important;height:38px!important;border-radius:999px!important;border:0!important;background:rgba(102,84,232,0.96)!important;color:#fff!important;display:flex!important;align-items:center!important;justify-content:center!important;box-shadow:0 4px 14px rgba(0,0,0,0.35)!important;cursor:pointer!important;pointer-events:auto!important;padding:0!important;margin:0!important;line-height:1!important;';
+      btn.style.cssText = 'position:fixed!important;display:flex!important;top:0!important;left:0!important;width:38px!important;height:38px!important;border-radius:999px!important;border:0!important;background:rgba(102,84,232,0.96)!important;color:#fff!important;align-items:center!important;justify-content:center!important;box-shadow:0 4px 14px rgba(0,0,0,0.35)!important;cursor:pointer!important;pointer-events:auto!important;padding:0!important;margin:0!important;line-height:1!important;z-index:2147483647!important;';
       btn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/></svg>';
       btn.addEventListener('click', (event) => {
         event.preventDefault();
@@ -652,38 +696,172 @@ internal const val POST_OVERLAY_JS = """
         event.stopImmediatePropagation();
         openPostPanel(container);
       }, true);
-      container.appendChild(btn);
+      ensureLayer().appendChild(btn);
+      const entry = { target: target, button: btn, dead: false };
+      entries.push(entry);
+      attachedTargets.set(target, btn);
+      return entry;
     };
+
+    const findPrimaryMedia = (container) => {
+      if (!container || !container.querySelectorAll) return container;
+      let best = container;
+      let bestArea = 0;
+      const nodes = container.querySelectorAll('img, video');
+      nodes.forEach((el) => {
+        if (!isVisibleElement(el)) return;
+        const r = el.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (r.width >= 100 && r.height >= 100 && area > bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      });
+      return best;
+    };
+
+    const findVisualContainer = (mediaEl) => {
+      let node = mediaEl.parentElement;
+      if (!node || node === document.body || node === document.documentElement) return null;
+      let chosen = node;
+      for (let depth = 0; depth < 3 && node && node !== document.body && node !== document.documentElement; depth++) {
+        const tag = node.tagName;
+        if (tag === 'PICTURE') {
+          node = node.parentElement;
+          continue;
+        }
+        const rect = node.getBoundingClientRect();
+        const mr = mediaEl.getBoundingClientRect();
+        const nestedMedia = node.querySelectorAll('img, video').length;
+        if (rect.width >= 80 && rect.height >= 80 &&
+            rect.width >= mr.width * 0.75 && rect.height >= mr.height * 0.75) {
+          if (nestedMedia > 8) break;
+          chosen = node;
+          if (rect.width <= mr.width * 1.7 && rect.height <= mr.height * 2.4) break;
+        }
+        node = node.parentElement;
+      }
+      return chosen;
+    };
+
+    const hideOverlayFor = (target) => {
+      const existing = attachedTargets.get(target);
+      if (existing) {
+        existing.remove();
+        attachedTargets.delete(target);
+      }
+    };
+
     const scan = () => {
       state.scheduled = false;
       try {
+        ensureLayer();
         const found = new Set();
-        postSelectors.forEach((selector) => {
-          document.querySelectorAll(selector).forEach((el) => found.add(el));
-        });
-        let containers = Array.from(found).filter((el) => {
+        document.querySelectorAll(postSelector).forEach((el) => found.add(el));
+        const topLevel = Array.from(found).filter((el) => {
+          if (!isVisibleElement(el)) return false;
+          const rect = el.getBoundingClientRect();
+          if (rect.width < 130 || rect.height < 100) return false;
           for (const other of found) {
             if (other !== el && other.contains(el)) return false;
           }
           return true;
         });
-        if (containers.length === 0) {
-          const mediaElements = document.querySelectorAll('main img, main video, body > div img, body > div video');
-          const fallback = [];
-          mediaElements.forEach((el) => {
-            const r = el.getBoundingClientRect();
-            if (r.width >= 180 && r.height >= 160) fallback.push(el);
-          });
-          containers = fallback.slice(0, 24).map((el) => el.parentElement || el);
-        }
-        containers.forEach(addButton);
+
+        topLevel.forEach((container) => {
+          const target = findPrimaryMedia(container);
+          if (!target || target === document.body || target === document.documentElement) return;
+          const existingEntry = postOverlayContainers.get(container);
+          if (existingEntry && existingEntry.button && existingEntry.button.isConnected) {
+            if (existingEntry.target !== target && !attachedTargets.has(target)) {
+              const tr = target.getBoundingClientRect();
+              if (tr.width >= 80 && tr.height >= 80) {
+                attachedTargets.delete(existingEntry.target);
+                existingEntry.target = target;
+                attachedTargets.set(target, existingEntry.button);
+              }
+            }
+            return;
+          }
+          if (attachedTargets.has(target)) return;
+          const entry = createButton(target, container);
+          postOverlayContainers.set(container, entry);
+        });
+
+        const mediaNodes = document.querySelectorAll('img, video');
+        let added = 0;
+        mediaNodes.forEach((mediaEl) => {
+          if (added >= 100) return;
+          if (!isVisibleElement(mediaEl)) return;
+          if (mediaEl.closest('header, nav, footer, aside, [role="banner"], [role="navigation"]')) return;
+          const rect = mediaEl.getBoundingClientRect();
+          if (rect.width < 70 || rect.height < 70) return;
+          if (mediaEl.tagName === 'IMG') {
+            const src = decode(pickSrc(mediaEl));
+            if (!src || isBadImage(src, mediaEl)) return;
+            const marker = ((mediaEl.getAttribute('alt') || '') + ' ' + (mediaEl.getAttribute('aria-label') || '') + ' ' +
+              (typeof mediaEl.className === 'string' ? mediaEl.className : '')).toLowerCase();
+            if (skipMarkers.test(marker)) return;
+          }
+          if (attachedTargets.has(mediaEl)) return;
+          // Skip media already covered by a post-level overlay.
+          let parent = mediaEl.parentElement;
+          let covered = false;
+          while (parent && parent !== document.body && parent !== document.documentElement) {
+            if (postOverlayContainers.has(parent)) { covered = true; break; }
+            parent = parent.parentElement;
+          }
+          if (covered) return;
+          const container = findVisualContainer(mediaEl);
+          if (!container || container === document.body || container === document.documentElement) return;
+          const cr = container.getBoundingClientRect();
+          if (cr.width < 70 || cr.height < 70) return;
+          createButton(mediaEl, container);
+          added++;
+        });
       } catch (e) {}
     };
+
+    const updatePositions = () => {
+      state.positioned = false;
+      const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        const target = entry.target;
+        if (!target || !target.isConnected) {
+          entry.button.remove();
+          entries.splice(i, 1);
+          continue;
+        }
+        const r = target.getBoundingClientRect();
+        if (r.width < 40 || r.height < 40 ||
+            r.bottom <= 44 || r.top >= vh - 44 ||
+            r.right <= 44 || r.left >= vw - 44) {
+          entry.button.style.setProperty('display', 'none', 'important');
+          continue;
+        }
+        const top = Math.max(6, Math.min(vh - 44, r.top + 8));
+        const left = Math.max(6, Math.min(vw - 44, r.right - 46));
+        entry.button.style.setProperty('display', 'flex', 'important');
+        entry.button.style.setProperty('top', top + 'px', 'important');
+        entry.button.style.setProperty('left', left + 'px', 'important');
+      }
+    };
+
+    const schedulePositions = () => {
+      if (state.positioned) return;
+      state.positioned = true;
+      requestAnimationFrame(updatePositions);
+    };
+
     const scheduleScan = () => {
       if (state.scheduled) return;
       state.scheduled = true;
-      setTimeout(scan, 250);
+      setTimeout(scan, 220);
+      schedulePositions();
     };
+
     window.__grabbitScanOverlay = scheduleScan;
     try {
       const observer = new MutationObserver(scheduleScan);
@@ -693,10 +871,11 @@ internal const val POST_OVERLAY_JS = """
       };
       observeBody();
     } catch (e) {}
-    window.addEventListener('scroll', scheduleScan, { passive: true });
+    window.addEventListener('scroll', scheduleScan, { passive: true, capture: true });
     window.addEventListener('resize', scheduleScan);
-    setInterval(scheduleScan, 1800);
+    setInterval(() => { scheduleScan(); schedulePositions(); }, 1400);
     scheduleScan();
+    schedulePositions();
     return 'installed';
   } catch (e) {
     return 'error';
