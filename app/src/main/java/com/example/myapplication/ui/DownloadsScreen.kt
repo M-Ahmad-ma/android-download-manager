@@ -5,16 +5,19 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Size
+import android.view.Surface
+import android.view.TextureView
 import android.view.ViewGroup
-import android.widget.MediaController
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -81,7 +84,6 @@ import com.example.myapplication.download.requiredMediaReadPermissions
 import com.example.myapplication.security.BiometricAuth
 import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
-import com.example.myapplication.ui.components.BiometricPromptDialog
 import com.example.myapplication.ui.components.EmptyState
 import com.example.myapplication.ui.components.IconActionButton
 import com.example.myapplication.ui.components.PrimaryButton
@@ -100,11 +102,7 @@ import java.util.Locale
 
 private enum class DownloadsTab { DOWNLOADS, LOCKED }
 
-private data class PendingBiometricRequest(
-    val title: String,
-    val subtitle: String,
-    val onSuccess: () -> Unit
-)
+
 
 @Composable
 fun DownloadsScreen(onExit: () -> Unit) {
@@ -122,7 +120,6 @@ fun DownloadsScreen(onExit: () -> Unit) {
     var vaultUnlocked by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var pendingBiometric by remember { mutableStateOf<PendingBiometricRequest?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -185,7 +182,14 @@ fun DownloadsScreen(onExit: () -> Unit) {
         subtitle: String,
         onSuccess: () -> Unit
     ) {
-        pendingBiometric = PendingBiometricRequest(title, subtitle, onSuccess)
+        BiometricAuth.authenticate(
+            context = context,
+            title = "Grabbit",
+            subtitle = title,
+            description = subtitle,
+            onSuccess = onSuccess,
+            onError = { message -> showMessage(message) }
+        )
     }
 
     fun lockSelectedItems(itemsToLock: List<DownloadedMediaItem>) {
@@ -586,18 +590,6 @@ fun DownloadsScreen(onExit: () -> Unit) {
                 }
             }
         }
-    }
-
-    pendingBiometric?.let { request ->
-        BiometricPromptDialog(
-            title = request.title,
-            subtitle = request.subtitle,
-            onCancel = { pendingBiometric = null },
-            onAuthenticated = {
-                pendingBiometric = null
-                request.onSuccess()
-            }
-        )
     }
 
     selectedItem?.let { item ->
@@ -1118,63 +1110,194 @@ private fun FullImageView(item: DownloadedMediaItem) {
     }
 }
 
+private fun applyVideoTransform(view: TextureView, videoWidth: Int, videoHeight: Int) {
+    if (videoWidth <= 0 || videoHeight <= 0) return
+    val viewWidth = view.width
+    val viewHeight = view.height
+    if (viewWidth <= 0 || viewHeight <= 0) return
+    val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
+    val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
+    val matrix = Matrix()
+    if (viewRatio > videoRatio) {
+        val scale = videoRatio / viewRatio
+        matrix.setScale(scale, 1f, viewWidth / 2f, viewHeight / 2f)
+    } else {
+        val scale = viewRatio / videoRatio
+        matrix.setScale(1f, scale, viewWidth / 2f, viewHeight / 2f)
+    }
+    view.setTransform(matrix)
+}
+
 @Composable
 private fun VideoPlayer(item: DownloadedMediaItem) {
     val context = LocalContext.current
-    val videoViewRef = remember { mutableStateOf<VideoView?>(null) }
+    val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
+    val surfaceRef = remember { mutableStateOf<Surface?>(null) }
+    var prepared by remember(item.uri) { mutableStateOf(false) }
+    var playing by remember(item.uri) { mutableStateOf(false) }
     var videoError by remember(item.uri) { mutableStateOf(false) }
-    AndroidView(
-        factory = { viewContext ->
-            VideoView(viewContext).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setBackgroundColor(android.graphics.Color.BLACK)
-                setVideoURI(item.uri)
-                val controller = MediaController(viewContext)
-                controller.setAnchorView(this)
-                setMediaController(controller)
-                setOnPreparedListener { mediaPlayer ->
-                    mediaPlayer.isLooping = false
-                    start()
-                }
-                setOnErrorListener { _, _, _ ->
-                    videoError = true
-                    true
-                }
-                videoViewRef.value = this
+
+    fun togglePlayback() {
+        val player = mediaPlayerRef.value ?: return
+        if (!prepared) return
+        runCatching {
+            if (player.isPlaying) {
+                player.pause()
+                playing = false
+            } else {
+                player.start()
+                playing = true
             }
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+        }.onFailure { videoError = true }
+    }
+
     DisposableEffect(item.uri) {
         onDispose {
-            runCatching { videoViewRef.value?.stopPlayback() }
+            runCatching { mediaPlayerRef.value?.release() }
+            mediaPlayerRef.value = null
+            runCatching { surfaceRef.value?.release() }
+            surfaceRef.value = null
         }
     }
-    if (videoError) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.86f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = AppSpacing.xl),
-                horizontalAlignment = Alignment.CenterHorizontally
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            factory = { viewContext ->
+                TextureView(viewContext).apply {
+                    val texture = this
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setOnClickListener { togglePlayback() }
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(
+                            surfaceTexture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            runCatching { mediaPlayerRef.value?.release() }
+                            runCatching { surfaceRef.value?.release() }
+                            val surface = Surface(surfaceTexture)
+                            surfaceRef.value = surface
+                            val player = MediaPlayer()
+                            mediaPlayerRef.value = player
+                            try {
+                                if (item.uri.scheme == "file") {
+                                    player.setDataSource(item.uri.path.orEmpty())
+                                } else {
+                                    player.setDataSource(viewContext, item.uri)
+                                }
+                                player.setSurface(surface)
+                                player.isLooping = false
+                                player.setOnPreparedListener { mp ->
+                                    prepared = true
+                                    applyVideoTransform(texture, mp.videoWidth, mp.videoHeight)
+                                    runCatching { mp.start() }
+                                    playing = true
+                                }
+                                player.setOnVideoSizeChangedListener { mp, _, _ ->
+                                    applyVideoTransform(texture, mp.videoWidth, mp.videoHeight)
+                                }
+                                player.setOnCompletionListener { playing = false }
+                                player.setOnErrorListener { _, _, _ ->
+                                    videoError = true
+                                    playing = false
+                                    true
+                                }
+                                player.prepareAsync()
+                            } catch (t: Throwable) {
+                                videoError = true
+                                runCatching { player.release() }
+                                mediaPlayerRef.value = null
+                            }
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            surfaceTexture: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            val mp = mediaPlayerRef.value
+                            if (mp != null && prepared) {
+                                applyVideoTransform(texture, mp.videoWidth, mp.videoHeight)
+                            }
+                        }
+
+                        override fun onSurfaceTextureDestroyed(
+                            surfaceTexture: SurfaceTexture
+                        ): Boolean {
+                            runCatching { mediaPlayerRef.value?.release() }
+                            mediaPlayerRef.value = null
+                            runCatching { surfaceRef.value?.release() }
+                            surfaceRef.value = null
+                            prepared = false
+                            playing = false
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (!prepared && !videoError) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "Could not play this video in Grabbit",
-                    style = AppTheme.typography.titleSmall,
-                    color = Color.White
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+            }
+        }
+
+        if (prepared && !playing && !videoError) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable { togglePlayback() },
+                contentAlignment = Alignment.Center
+            ) {
+                AppIconView(
+                    icon = AppIcon.Play,
+                    contentDescription = "Play video",
+                    modifier = Modifier.size(30.dp),
+                    tint = Color.White
                 )
-                Spacer(Modifier.height(AppSpacing.sm))
-                SecondaryButton(
-                    text = "Open with another app",
-                    onClick = { openExternally(context, item) },
-                    icon = AppIcon.OpenExternal
-                )
+            }
+        }
+
+        if (videoError) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.86f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = AppSpacing.xl),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Could not play this video in Grabbit",
+                        style = AppTheme.typography.titleSmall,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(AppSpacing.sm))
+                    SecondaryButton(
+                        text = "Open with another app",
+                        onClick = { openExternally(context, item) },
+                        icon = AppIcon.OpenExternal
+                    )
+                }
             }
         }
     }

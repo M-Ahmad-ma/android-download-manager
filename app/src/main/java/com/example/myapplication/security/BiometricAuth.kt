@@ -8,12 +8,14 @@ import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import com.example.myapplication.R
 
 object BiometricAuth {
     fun authenticate(
         context: Context,
         title: String,
         subtitle: String,
+        description: String? = null,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ): CancellationSignal? {
@@ -50,8 +52,15 @@ object BiometricAuth {
             .setSubtitle(subtitle)
             .setNegativeButton("Cancel", executor) { _, _ -> }
             .setConfirmationRequired(false)
+        if (!description.isNullOrBlank()) {
+            builder.setDescription(description)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            builder.setLogoRes(R.drawable.ic_lock)
+            builder.setLogoDescription("Grabbit")
         }
         val cancellationSignal = CancellationSignal()
         runCatching {
