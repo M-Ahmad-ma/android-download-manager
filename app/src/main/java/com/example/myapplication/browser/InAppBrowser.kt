@@ -1,11 +1,13 @@
 package com.example.myapplication.browser
 
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
 import android.util.Log
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -117,6 +119,8 @@ fun InAppBrowser(
     val videos = remember { mutableStateListOf<String>() }
     val selectedVideos = remember { mutableStateOf<Set<String>>(emptySet()) }
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+    val popupDialogRef = remember { mutableStateOf<Dialog?>(null) }
+    val popupWebViewRef = remember { mutableStateOf<WebView?>(null) }
     val interceptedUrls = remember { ConcurrentHashMap.newKeySet<String>() }
     val interceptedVideos = remember { ConcurrentHashMap.newKeySet<String>() }
     val domImagesFound = remember { AtomicBoolean(false) }
@@ -590,6 +594,17 @@ fun InAppBrowser(
 
     DisposableEffect(Unit) {
         onDispose {
+            popupWebViewRef.value?.let { popup ->
+                runCatching {
+                    popup.stopLoading()
+                    popup.destroy()
+                }
+            }
+            popupWebViewRef.value = null
+            popupDialogRef.value?.let { dialog ->
+                runCatching { dialog.dismiss() }
+            }
+            popupDialogRef.value = null
             webViewHolder[0]?.let { view ->
                 runCatching {
                     view.stopLoading()
@@ -756,69 +771,88 @@ fun InAppBrowser(
                                     "WebView requested new window (dialog=$isDialog, " +
                                         "userGesture=$isUserGesture); routing to main browser"
                                 )
-                                // Popup windows (login buttons often use target=_blank) are routed
-                                // back into the main browser so the user sees the page.
+                                // Keep real popup WebViews alive in a visible dialog. Some login
+                                // flows (for example X + Google Identity Services) require
+                                // window.opener/postMessage to complete inside the popup.
                                 val popup = WebView(main.context)
-                                val popupForwarded = AtomicBoolean(false)
-                                fun forwardPopupUrl(popupView: WebView?, target: String?) {
-                                    if (target.isNullOrBlank()) return
-                                    if (!target.startsWith("http://", ignoreCase = true) &&
-                                        !target.startsWith("https://", ignoreCase = true)
-                                    ) return
-                                    if (!popupForwarded.compareAndSet(false, true)) return
-                                    Log.d(TAG, "Popup URL opened in main browser: $target")
-                                    main.post {
-                                        main.loadUrl(target)
-                                        runCatching { popupView?.stopLoading() }
-                                        runCatching { popupView?.destroy() }
-                                    }
+                                val dialog = Dialog(main.context)
+                                val closed = AtomicBoolean(false)
+                                fun closePopup() {
+                                    if (!closed.compareAndSet(false, true)) return
+                                    if (popupDialogRef.value === dialog) popupDialogRef.value = null
+                                    if (popupWebViewRef.value === popup) popupWebViewRef.value = null
+                                    runCatching { popup.stopLoading() }
+                                    runCatching { popup.destroy() }
+                                    runCatching { dialog.dismiss() }
                                 }
                                 popup.apply {
                                     settings.userAgentString = chromeLikeUserAgent(context)
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
-                                                settings.javaScriptCanOpenWindowsAutomatically = true
+                                    settings.javaScriptCanOpenWindowsAutomatically = true
                                     settings.useWideViewPort = true
                                     settings.loadWithOverviewMode = true
                                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                     settings.setSupportMultipleWindows(true)
+                                    settings.mediaPlaybackRequiresUserGesture = false
+                                    setBackgroundColor(android.graphics.Color.WHITE)
                                     CookieManager.getInstance().setAcceptCookie(true)
                                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onCloseWindow(window: WebView?) {
+                                            Log.d(TAG, "Popup requested window.close()")
+                                            closePopup()
+                                        }
+                                    }
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
                                             popupView: WebView?,
                                             request: WebResourceRequest?
                                         ): Boolean {
-                                            val target = request?.url?.toString()
-                                            if (target != null && (
-                                                    target.startsWith("http://", ignoreCase = true) ||
-                                                        target.startsWith("https://", ignoreCase = true)
-                                                    )
-                                            ) {
-                                                forwardPopupUrl(popupView, target)
-                                                return true
+                                            val scheme = request?.url?.scheme?.lowercase()
+                                            if (scheme == "http" || scheme == "https") {
+                                                Log.d(TAG, "Popup navigating: ${request?.url}")
+                                                return false
                                             }
-                                            return false
+                                            Log.d(TAG, "Popup blocked non-web navigation: ${request?.url}")
+                                            return true
                                         }
 
-                                        override fun onPageStarted(
+                                        override fun onPageFinished(
                                             popupView: WebView?,
-                                            loadedUrl: String?,
-                                            favicon: Bitmap?
+                                            loadedUrl: String?
                                         ) {
-                                            super.onPageStarted(popupView, loadedUrl, favicon)
-                                            forwardPopupUrl(popupView, loadedUrl ?: popupView?.url)
-                                        }
-
-                                        override fun doUpdateVisitedHistory(
-                                            popupView: WebView?,
-                                            visitedUrl: String?,
-                                            isReload: Boolean
-                                        ) {
-                                            super.doUpdateVisitedHistory(popupView, visitedUrl, isReload)
-                                            forwardPopupUrl(popupView, visitedUrl ?: popupView?.url)
+                                            super.onPageFinished(popupView, loadedUrl)
+                                            Log.d(TAG, "Popup page finished: $loadedUrl")
+                                            runCatching { CookieManager.getInstance().flush() }
                                         }
                                     }
+                                }
+                                dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+                                dialog.setContentView(
+                                    popup,
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                                dialog.setCancelable(true)
+                                dialog.setCanceledOnTouchOutside(false)
+                                dialog.setOnCancelListener { closePopup() }
+                                dialog.setOnDismissListener {
+                                    if (!closed.get()) closePopup()
+                                }
+                                popupDialogRef.value = dialog
+                                popupWebViewRef.value = popup
+                                runCatching {
+                                    dialog.show()
+                                    dialog.window?.setLayout(
+                                        WindowManager.LayoutParams.MATCH_PARENT,
+                                        WindowManager.LayoutParams.MATCH_PARENT
+                                    )
+                                    dialog.window?.setSoftInputMode(
+                                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                                    )
                                 }
                                 transport.webView = popup
                                 resultMsg.sendToTarget()
