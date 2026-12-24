@@ -513,7 +513,17 @@ fun InAppBrowser(
                 } else {
                     buildPostMediaFromDom(domImages, domVideos, payloadPageUrl)
                 }
-                postMediaSelectedUrls = media.map { it.url }.toSet()
+                postMediaSelectedUrls = buildSet {
+                    val selectedYtDlpSources = mutableSetOf<String>()
+                    media.forEach { item ->
+                        val spec = item.ytDlpSpec
+                        if (spec == null) {
+                            add(postMediaSelectionKey(item))
+                        } else if (selectedYtDlpSources.add(spec.sourceUrl)) {
+                            add(postMediaSelectionKey(item))
+                        }
+                    }
+                }
                 postMediaPanel = PostMediaPanelState(
                     loading = false,
                     media = media,
@@ -1054,7 +1064,7 @@ fun InAppBrowser(
         postMediaPanel?.let { panel ->
             PostMediaPanel(
                 state = panel,
-                selectedUrls = postMediaSelectedUrls,
+                selectedKeys = postMediaSelectedUrls,
                 status = status,
                 pageUrl = normalizePageUrl(currentPageUrl),
                 onSelectionChange = { postMediaSelectedUrls = it },

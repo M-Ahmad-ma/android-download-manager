@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Size
+import android.view.ViewGroup
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
@@ -71,13 +73,13 @@ import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
 import com.example.myapplication.ui.components.EmptyState
 import com.example.myapplication.ui.components.IconActionButton
+import com.example.myapplication.ui.components.SecondaryButton
 import com.example.myapplication.ui.components.TextActionButton
 import com.example.myapplication.ui.theme.AppShapes
 import com.example.myapplication.ui.theme.AppSpacing
 import com.example.myapplication.ui.theme.AppTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -400,16 +402,18 @@ private fun loadMediaThumbnail(context: Context, item: DownloadedMediaItem): Bit
                 null
             )
         } else {
-            resolver.openInputStream(item.uri)?.use { decodeSampledBitmap(it, 512) }
+            decodeSampledFromUri(context, item.uri, 512)
         }
     }.getOrNull()
 }
 
-private fun decodeSampledBitmap(stream: InputStream, requestedSize: Int): Bitmap? {
-    val bytes = stream.readBytes()
-    if (bytes.isEmpty()) return null
+private fun decodeSampledFromUri(context: Context, uri: Uri, requestedSize: Int): Bitmap? {
+    val resolver = context.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    } ?: return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sampleSize = 1
     while (bounds.outWidth / sampleSize > requestedSize * 2 ||
         bounds.outHeight / sampleSize > requestedSize * 2
@@ -417,13 +421,35 @@ private fun decodeSampledBitmap(stream: InputStream, requestedSize: Int): Bitmap
         sampleSize *= 2
     }
     val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    return resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, options)
+    }
 }
 
-private fun loadFullImage(context: Context, item: DownloadedMediaItem): Bitmap? =
-    runCatching {
-        context.contentResolver.openInputStream(item.uri)?.use { decodeSampledBitmap(it, 2048) }
-    }.getOrNull()
+private fun loadFullImage(context: Context, item: DownloadedMediaItem): Bitmap? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, item.uri)
+            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val width = info.size.width
+                val height = info.size.height
+                val maxSide = 2048
+                if (width > maxSide || height > maxSide) {
+                    val scale = minOf(
+                        maxSide.toFloat() / width.toFloat(),
+                        maxSide.toFloat() / height.toFloat()
+                    )
+                    decoder.setTargetSize(
+                        (width * scale).toInt().coerceAtLeast(1),
+                        (height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        }.getOrNull()?.let { return it }
+    }
+    return runCatching { decodeSampledFromUri(context, item.uri, 2048) }.getOrNull()
+}
 
 @Composable
 private fun MediaViewerDialog(
@@ -489,41 +515,74 @@ private fun MediaViewerDialog(
 @Composable
 private fun FullImageView(item: DownloadedMediaItem) {
     val context = LocalContext.current
+    var loaded by remember(item.uri) { mutableStateOf(false) }
     val bitmap by produceState<Bitmap?>(initialValue = null, item.uri) {
         value = withContext(Dispatchers.IO) { loadFullImage(context, item) }
+        loaded = true
     }
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
         val image = bitmap
-        if (image != null) {
-            Image(
-                bitmap = image.asImageBitmap(),
-                contentDescription = item.displayName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+        when {
+            image != null -> {
+                Image(
+                    bitmap = image.asImageBitmap(),
+                    contentDescription = item.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            !loaded -> {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+            }
+            else -> {
+                Column(
+                    modifier = Modifier.padding(horizontal = AppSpacing.xl),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Could not open this image in Grabbit",
+                        style = AppTheme.typography.titleSmall,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(AppSpacing.sm))
+                    SecondaryButton(
+                        text = "Open with another app",
+                        onClick = { openExternally(context, item) },
+                        icon = AppIcon.OpenExternal
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun VideoPlayer(item: DownloadedMediaItem) {
+    val context = LocalContext.current
     val videoViewRef = remember { mutableStateOf<VideoView?>(null) }
+    var videoError by remember(item.uri) { mutableStateOf(false) }
     AndroidView(
-        factory = { context ->
-            VideoView(context).apply {
+        factory = { viewContext ->
+            VideoView(viewContext).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 setBackgroundColor(android.graphics.Color.BLACK)
                 setVideoURI(item.uri)
-                val controller = MediaController(context)
+                val controller = MediaController(viewContext)
                 controller.setAnchorView(this)
                 setMediaController(controller)
                 setOnPreparedListener { mediaPlayer ->
                     mediaPlayer.isLooping = false
                     start()
+                }
+                setOnErrorListener { _, _, _ ->
+                    videoError = true
+                    true
                 }
                 videoViewRef.value = this
             }
@@ -533,6 +592,31 @@ private fun VideoPlayer(item: DownloadedMediaItem) {
     DisposableEffect(item.uri) {
         onDispose {
             runCatching { videoViewRef.value?.stopPlayback() }
+        }
+    }
+    if (videoError) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.86f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = AppSpacing.xl),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Could not play this video in Grabbit",
+                    style = AppTheme.typography.titleSmall,
+                    color = Color.White
+                )
+                Spacer(Modifier.height(AppSpacing.sm))
+                SecondaryButton(
+                    text = "Open with another app",
+                    onClick = { openExternally(context, item) },
+                    icon = AppIcon.OpenExternal
+                )
+            }
         }
     }
 }

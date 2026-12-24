@@ -2,6 +2,8 @@ package com.example.myapplication.browser
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,12 +36,12 @@ import com.example.myapplication.resolver.ResolvedMediaItem
 import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.DownloadProgressCard
 import com.example.myapplication.ui.components.IconActionButton
-import com.example.myapplication.ui.components.MediaListItem
 import com.example.myapplication.ui.components.MediaSelectionCard
 import com.example.myapplication.ui.components.PrimaryButton
 import com.example.myapplication.ui.theme.AppShapes
 import com.example.myapplication.ui.theme.AppSpacing
 import com.example.myapplication.ui.theme.AppTheme
+import java.util.Locale
 
 internal data class PostMediaPanelState(
     val loading: Boolean = false,
@@ -47,10 +49,24 @@ internal data class PostMediaPanelState(
     val error: String? = null
 )
 
+internal fun postMediaSelectionKey(item: ResolvedMediaItem): String =
+    item.ytDlpSpec?.let { spec ->
+        "ytdlp:${spec.formatSelector}:${spec.expectedHeight ?: "?"}"
+    } ?: item.url
+
+private fun formatSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L ->
+        String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L ->
+        String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024} KB"
+    else -> "$bytes B"
+}
+
 @Composable
 internal fun PostMediaPanel(
     state: PostMediaPanelState,
-    selectedUrls: Set<String>,
+    selectedKeys: Set<String>,
     status: String,
     pageUrl: String,
     onSelectionChange: (Set<String>) -> Unit,
@@ -60,7 +76,7 @@ internal fun PostMediaPanel(
     val colors = AppTheme.colors
     val images = state.media.filter { it.kind == MediaKind.IMAGE }
     val videos = state.media.filter { it.kind == MediaKind.VIDEO }
-    val selectedItems = state.media.filter { it.url in selectedUrls }
+    val selectedItems = state.media.filter { postMediaSelectionKey(it) in selectedKeys }
     val panelShape = RoundedCornerShape(
         topStart = AppShapes.bottomSheetTop,
         topEnd = AppShapes.bottomSheetTop,
@@ -178,8 +194,9 @@ internal fun PostMediaPanel(
                             verticalItemSpacing = AppSpacing.xs,
                             horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
                         ) {
-                            items(images, key = { it.url }) { item ->
-                                val checked = item.url in selectedUrls
+                            items(images, key = { postMediaSelectionKey(it) }) { item ->
+                                val key = postMediaSelectionKey(item)
+                                val checked = key in selectedKeys
                                 val ratio = item.width?.takeIf { it > 0 }
                                     ?.let { width ->
                                         item.height?.takeIf { it > 0 }?.let { height ->
@@ -192,7 +209,7 @@ internal fun PostMediaPanel(
                                     selected = checked,
                                     onToggle = {
                                         onSelectionChange(
-                                            if (checked) selectedUrls - item.url else selectedUrls + item.url
+                                            if (checked) selectedKeys - key else selectedKeys + key
                                         )
                                     },
                                     aspectRatio = ratio
@@ -208,17 +225,17 @@ internal fun PostMediaPanel(
                                 .padding(horizontal = AppSpacing.md),
                             verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
                         ) {
-                            itemsIndexed(videos, key = { _, item -> item.url }) { index, item ->
+                            itemsIndexed(videos, key = { _, item -> postMediaSelectionKey(item) }) { index, item ->
                                 val isStream = isStreamUrl(item.url)
-                                val checked = !isStream && item.url in selectedUrls
-                                MediaListItem(
-                                    videoUrl = item.url,
-                                    isStream = isStream,
-                                    selected = checked,
+                                val key = postMediaSelectionKey(item)
+                                val checked = !isStream && key in selectedKeys
+                                PostVideoOption(
+                                    item = item,
                                     index = index,
-                                    onToggle = {
+                                    selected = checked,
+                                    onClick = {
                                         onSelectionChange(
-                                            if (checked) selectedUrls - item.url else selectedUrls + item.url
+                                            if (checked) selectedKeys - key else selectedKeys + key
                                         )
                                     }
                                 )
@@ -237,6 +254,82 @@ internal fun PostMediaPanel(
                         enabled = selectedItems.isNotEmpty(),
                         icon = AppIcon.Download,
                         modifier = Modifier.padding(horizontal = AppSpacing.md)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PostVideoOption(
+    item: ResolvedMediaItem,
+    index: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = AppTheme.colors
+    val shape = RoundedCornerShape(AppShapes.input)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = if (selected) colors.primaryContainer.copy(alpha = 0.60f) else colors.surface,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) colors.primary else colors.border
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AppSpacing.sm, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = 2.dp,
+                        color = if (selected) colors.primary else colors.textSecondary.copy(alpha = 0.55f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary)
+                    )
+                }
+            }
+            Spacer(Modifier.width(AppSpacing.sm))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.label.ifBlank {
+                        item.height?.takeIf { it > 0 }?.let { "${it}p" }
+                            ?: "Video ${index + 1}"
+                    },
+                    style = AppTheme.typography.titleSmall,
+                    color = colors.textPrimary,
+                    maxLines = 1
+                )
+                val details = listOfNotNull(
+                    if (item.width != null && item.height != null) "${item.width} × ${item.height}" else null,
+                    item.sizeBytes?.takeIf { it > 0 }?.let(::formatSize),
+                    item.mimeType ?: "video/mp4"
+                ).joinToString(" • ")
+                if (details.isNotBlank()) {
+                    Text(
+                        text = details,
+                        style = AppTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 1
                     )
                 }
             }

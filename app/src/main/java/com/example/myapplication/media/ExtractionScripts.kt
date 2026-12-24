@@ -495,10 +495,24 @@ internal const val POST_OVERLAY_JS = """
       'div[data-testid="post-container"]',
       'div[data-testid="pin"]',
       'div[data-testid="pinWrapper"]',
-      'div[data-testid="masonry-item"]'
+      'div[data-testid="masonry-item"]',
+      'ytd-rich-item-renderer',
+      'ytd-video-renderer',
+      'ytd-grid-video-renderer',
+      'ytd-compact-video-renderer',
+      'ytd-playlist-video-renderer',
+      'ytd-reel-item-renderer',
+      'ytd-rich-grid-media',
+      'yt-lockup-view-model',
+      'ytm-shorts-lockup-view-model',
+      'ytm-video-with-context-renderer',
+      'ytm-rich-item-renderer',
+      'ytm-compact-video-renderer'
     ];
     const postSelector = postSelectors.join(',');
     const skipMarkers = /(avatar|profile[ _-]?(pic|photo|image)|logo|favicon|emoji|sprite|badge|icon)/i;
+    const isYouTube = /(^|\.)youtube\.com$/i.test(location.hostname) || location.hostname.toLowerCase() === 'youtu.be';
+    const shadowHostSelector = 'ytd-thumbnail, yt-image, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-reel-item-renderer, ytd-rich-grid-media, yt-lockup-view-model, ytm-shorts-lockup-view-model, ytm-video-with-context-renderer, ytm-rich-item-renderer, ytm-compact-video-renderer';
 
     const decode = (u) => {
       if (!u || typeof u !== 'string') return '';
@@ -508,6 +522,45 @@ internal const val POST_OVERLAY_JS = """
     };
     const isHttp = (u) => /^https?:\/\//i.test(u);
     const endsWithAny = (value, exts) => exts.some((ext) => value.endsWith(ext));
+
+    const deepQueryAll = (root, selector) => {
+      const out = [];
+      const visited = new Set();
+      const visit = (node, depth) => {
+        if (!node || depth > 6 || visited.has(node) || !node.querySelectorAll) return;
+        visited.add(node);
+        try { node.querySelectorAll(selector).forEach((el) => out.push(el)); } catch (e) {}
+        try {
+          node.querySelectorAll(shadowHostSelector).forEach((host) => {
+            if (host.shadowRoot && !visited.has(host.shadowRoot)) visit(host.shadowRoot, depth + 1);
+          });
+        } catch (e) {}
+      };
+      if (root && root.shadowRoot && !visited.has(root.shadowRoot)) visit(root.shadowRoot, 1);
+      visit(root, 0);
+      return out;
+    };
+
+    const parentAcrossShadow = (el) => {
+      if (!el) return null;
+      if (el.parentElement) return el.parentElement;
+      try {
+        const root = el.getRootNode && el.getRootNode();
+        if (root && root.host) return root.host;
+      } catch (e) {}
+      return null;
+    };
+
+    const closestAnywhere = (el, selector) => {
+      let current = el;
+      while (current) {
+        try {
+          if (current.nodeType === 1 && current.matches && current.matches(selector)) return current;
+        } catch (e) {}
+        current = parentAcrossShadow(current);
+      }
+      return null;
+    };
 
     const ensureLayer = () => {
       if (layer && layer.isConnected) return layer;
@@ -573,6 +626,9 @@ internal const val POST_OVERLAY_JS = """
     };
 
     const findPostUrl = (container) => {
+      if (isYouTube && /^\/(watch|shorts|live)\b/i.test(location.pathname)) {
+        return location.href;
+      }
       const patterns = [
         /\/(?:share\/)?(?:p|reel|reels|tv)\/[A-Za-z0-9_-]+/i,
         /\/status(?:es)?\/\d+/i,
@@ -584,8 +640,16 @@ internal const val POST_OVERLAY_JS = """
         /\/(?:posts|permalink|photos|media|post)\/[^/?#]+/i,
         /\/share\/(?:p|r|v)\/[A-Za-z0-9_-]+/i
       ];
-      if (!container || !container.querySelectorAll) return '';
-      const anchors = container.querySelectorAll('a[href]');
+      if (!container) return '';
+      const anchors = [];
+      try {
+        if (container.nodeType === 1 && container.matches && container.matches('a[href]')) anchors.push(container);
+      } catch (e) {}
+      const ancestorAnchor = closestAnywhere(container, 'a[href]');
+      if (ancestorAnchor && anchors.indexOf(ancestorAnchor) === -1) anchors.push(ancestorAnchor);
+      deepQueryAll(container, 'a[href]').forEach((a) => {
+        if (anchors.indexOf(a) === -1) anchors.push(a);
+      });
       for (const a of anchors) {
         try {
           const raw = a.getAttribute('href') || '';
@@ -614,16 +678,16 @@ internal const val POST_OVERLAY_JS = """
         if (list.length < 16) list.push(u);
       };
       const root = container || document;
-      root.querySelectorAll('img').forEach((img) => {
+      deepQueryAll(root, 'img').forEach((img) => {
         if (!isVisibleElement(img)) return;
         const rect = img.getBoundingClientRect();
         if (rect.width < 80 || rect.height < 80) return;
-        if (img.closest('header, nav, footer, aside, [role="banner"], [role="navigation"]')) return;
+        if (closestAnywhere(img, 'header, nav, footer, aside, [role="banner"], [role="navigation"]')) return;
         const src = pickSrc(img);
         if (isBadImage(decode(src), img)) return;
         add(images, src);
       });
-      root.querySelectorAll('video').forEach((video) => {
+      deepQueryAll(root, 'video').forEach((video) => {
         if (!isVisibleElement(video)) return;
         const direct = video.currentSrc || video.src || video.getAttribute('src') || '';
         if (direct && !direct.startsWith('blob:')) add(videos, direct);
@@ -636,7 +700,7 @@ internal const val POST_OVERLAY_JS = """
           if (poster) add(images, poster);
         }
       });
-      root.querySelectorAll('a[href]').forEach((a) => {
+      deepQueryAll(root, 'a[href]').forEach((a) => {
         try {
           const u = new URL(a.getAttribute('href'), location.href).href;
           const clean = u.split('#')[0].split('?')[0].toLowerCase();
@@ -704,10 +768,10 @@ internal const val POST_OVERLAY_JS = """
     };
 
     const findPrimaryMedia = (container) => {
-      if (!container || !container.querySelectorAll) return container;
+      if (!container) return container;
       let best = container;
       let bestArea = 0;
-      const nodes = container.querySelectorAll('img, video');
+      const nodes = deepQueryAll(container, 'img, video');
       nodes.forEach((el) => {
         if (!isVisibleElement(el)) return;
         const r = el.getBoundingClientRect();
@@ -717,29 +781,40 @@ internal const val POST_OVERLAY_JS = """
           best = el;
         }
       });
+      if (best !== container) return best;
+      const thumbNodes = deepQueryAll(container, 'a#thumbnail, a[href*="/watch"], ytd-thumbnail, yt-image, a[href*="/shorts/"]');
+      thumbNodes.forEach((el) => {
+        if (!isVisibleElement(el)) return;
+        const r = el.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (r.width >= 100 && r.height >= 80 && area > bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      });
       return best;
     };
 
     const findVisualContainer = (mediaEl) => {
-      let node = mediaEl.parentElement;
+      let node = parentAcrossShadow(mediaEl);
       if (!node || node === document.body || node === document.documentElement) return null;
       let chosen = node;
-      for (let depth = 0; depth < 3 && node && node !== document.body && node !== document.documentElement; depth++) {
+      for (let depth = 0; depth < 4 && node && node !== document.body && node !== document.documentElement; depth++) {
         const tag = node.tagName;
         if (tag === 'PICTURE') {
-          node = node.parentElement;
+          node = parentAcrossShadow(node);
           continue;
         }
         const rect = node.getBoundingClientRect();
         const mr = mediaEl.getBoundingClientRect();
-        const nestedMedia = node.querySelectorAll('img, video').length;
+        const nestedMedia = deepQueryAll(node, 'img, video').length;
         if (rect.width >= 80 && rect.height >= 80 &&
             rect.width >= mr.width * 0.75 && rect.height >= mr.height * 0.75) {
           if (nestedMedia > 8) break;
           chosen = node;
           if (rect.width <= mr.width * 1.7 && rect.height <= mr.height * 2.4) break;
         }
-        node = node.parentElement;
+        node = parentAcrossShadow(node);
       }
       return chosen;
     };
@@ -757,7 +832,7 @@ internal const val POST_OVERLAY_JS = """
       try {
         ensureLayer();
         const found = new Set();
-        document.querySelectorAll(postSelector).forEach((el) => found.add(el));
+        deepQueryAll(document, postSelector).forEach((el) => found.add(el));
         const topLevel = Array.from(found).filter((el) => {
           if (!isVisibleElement(el)) return false;
           const rect = el.getBoundingClientRect();
@@ -788,12 +863,12 @@ internal const val POST_OVERLAY_JS = """
           postOverlayContainers.set(container, entry);
         });
 
-        const mediaNodes = document.querySelectorAll('img, video');
+        const mediaNodes = deepQueryAll(document, 'img, video');
         let added = 0;
         mediaNodes.forEach((mediaEl) => {
           if (added >= 100) return;
           if (!isVisibleElement(mediaEl)) return;
-          if (mediaEl.closest('header, nav, footer, aside, [role="banner"], [role="navigation"]')) return;
+          if (closestAnywhere(mediaEl, 'header, nav, footer, aside, [role="banner"], [role="navigation"]')) return;
           const rect = mediaEl.getBoundingClientRect();
           if (rect.width < 70 || rect.height < 70) return;
           if (mediaEl.tagName === 'IMG') {
@@ -805,11 +880,11 @@ internal const val POST_OVERLAY_JS = """
           }
           if (attachedTargets.has(mediaEl)) return;
           // Skip media already covered by a post-level overlay.
-          let parent = mediaEl.parentElement;
+          let parent = parentAcrossShadow(mediaEl);
           let covered = false;
           while (parent && parent !== document.body && parent !== document.documentElement) {
             if (postOverlayContainers.has(parent)) { covered = true; break; }
-            parent = parent.parentElement;
+            parent = parentAcrossShadow(parent);
           }
           if (covered) return;
           const container = findVisualContainer(mediaEl);
