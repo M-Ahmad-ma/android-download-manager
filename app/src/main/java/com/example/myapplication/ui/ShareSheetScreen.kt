@@ -189,8 +189,8 @@ fun ShareSheetScreen(
             AppLog.i("ShareSheet", "Generic shared link isHtml=$html")
             state = if (html) {
                 ShareSheetState.Error(
-                    title = "Open in PostSaver",
-                    message = "This link needs the built-in browser. Open it in PostSaver to find and save its media.",
+                    title = "Open in Grabbit",
+                    message = "This link needs the built-in browser. Open it in Grabbit to find and save its media.",
                     url = normalized
                 )
             } else {
@@ -254,7 +254,7 @@ fun ShareSheetScreen(
                     ShareSheetState.Resolving -> {
                         val site = remember(initialUrl) { SiteDetector.detect(initialUrl) }
                         ShareSheetHeader(
-                            title = "PostSaver",
+                            title = "Grabbit",
                             subtitle = "Quick save",
                             site = null,
                             onClose = onClose
@@ -354,7 +354,7 @@ private fun ShareErrorContent(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         ShareSheetHeader(
-            title = "PostSaver",
+            title = "Grabbit",
             subtitle = "Quick save",
             site = error.site,
             onClose = onClose
@@ -373,7 +373,7 @@ private fun ShareErrorContent(
         ) {
             if (error.url.isNotBlank()) {
                 PrimaryButton(
-                    text = "Open in PostSaver",
+                    text = "Open in Grabbit",
                     onClick = { onOpenInApp(error.url) },
                     icon = AppIcon.OpenExternal
                 )

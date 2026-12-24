@@ -138,7 +138,7 @@ fun DownloadScreen(initialUrl: String, onExit: () -> Unit = {}) {
         )
         Spacer(Modifier.height(AppSpacing.xs))
         Text(
-            text = "Paste a direct image or video URL. PostSaver verifies the file before saving it to your gallery.",
+            text = "Paste a direct image or video URL. Grabbit verifies the file before saving it to your gallery.",
             style = AppTheme.typography.bodyLarge,
             color = colors.textSecondary
         )

@@ -3,7 +3,7 @@
 
     <style name="Theme.MyApplication" parent="android:Theme.Material.Light.NoActionBar" />
 
-    <style name="Theme.PostSaver.ShareSheet" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.Grabbit.ShareSheet" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:colorBackgroundCacheHint">@null</item>

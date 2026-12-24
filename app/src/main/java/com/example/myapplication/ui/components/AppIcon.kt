@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import com.example.myapplication.R
 
-enum class AppIcon(@DrawableRes val resId: Int) {
+enum class AppIcon(@param:DrawableRes val resId: Int) {
     Link(R.drawable.ic_link),
     Paste(R.drawable.ic_paste),
     ArrowForward(R.drawable.ic_arrow_forward),

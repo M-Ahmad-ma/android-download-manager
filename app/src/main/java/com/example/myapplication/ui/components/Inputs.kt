@@ -75,7 +75,7 @@ fun PostSaverTextField(
             .clip(shape)
             .background(if (enabled) containerColor else colors.surfaceSecondary)
             .border(borderWidth, borderColor, shape)
-            .padding(horizontal = AppSpacing.md),
+            .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (leadingIcon != null) {

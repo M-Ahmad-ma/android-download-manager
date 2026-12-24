@@ -606,7 +606,7 @@ object FacebookResolver {
             )
         }
 
-        if (mediaFound == null && target.kind != FacebookTargetKind.PHOTO) {
+        if (target.kind != FacebookTargetKind.PHOTO) {
             tryYtDlp("fallback after page extraction")?.let { return it }
         }
 

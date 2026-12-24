@@ -61,6 +61,7 @@ import com.example.myapplication.ui.components.LoadingState
 import com.example.myapplication.ui.components.PlatformBadge
 import com.example.myapplication.ui.components.PostSaverTextField
 import com.example.myapplication.ui.components.PrimaryButton
+import com.example.myapplication.ui.components.SecondaryButton
 import com.example.myapplication.ui.components.SmallIconButton
 import com.example.myapplication.ui.components.StatusBadge
 import com.example.myapplication.ui.components.StatusTone
@@ -92,6 +93,7 @@ private sealed interface UrlUiState {
     ) : UrlUiState
 
     data class File(val url: String) : UrlUiState
+    data object Downloads : UrlUiState
 }
 
 @Composable
@@ -198,10 +200,13 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
             (fadeIn(tween(220)) + slideInVertically(tween(220)) { fullHeight -> fullHeight / 32 })
                 .togetherWith(fadeOut(tween(140)))
         },
-        label = "PostSaverScreenTransition"
+        label = "GrabbitScreenTransition"
     ) { current ->
         when (current) {
-            is UrlUiState.Start -> StartScreen(onOpen = { openLink(it) })
+            is UrlUiState.Start -> StartScreen(
+                onOpen = { openLink(it) },
+                onOpenDownloads = { screen = UrlUiState.Downloads }
+            )
             is UrlUiState.Checking -> CheckingScreen(
                 site = current.site,
                 url = current.url,
@@ -235,6 +240,9 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
                     onExit = { goHome() }
                 )
             }
+            is UrlUiState.Downloads -> key(current) {
+                DownloadsScreen(onExit = { goHome() })
+            }
         }
     }
 }
@@ -253,7 +261,10 @@ private fun readClipboardUrl(context: Context): String? {
 }
 
 @Composable
-fun StartScreen(onOpen: (String) -> Unit) {
+fun StartScreen(
+    onOpen: (String) -> Unit,
+    onOpenDownloads: () -> Unit = {}
+) {
     val context = LocalContext.current
     val colors = AppTheme.colors
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -328,7 +339,7 @@ fun StartScreen(onOpen: (String) -> Unit) {
             Spacer(Modifier.width(AppSpacing.sm))
             Column {
                 Text(
-                    text = "PostSaver",
+                    text = "Grabbit",
                     style = AppTheme.typography.headlineSmall,
                     color = colors.textPrimary
                 )
@@ -373,6 +384,7 @@ fun StartScreen(onOpen: (String) -> Unit) {
                         lastAutoFilledUrl = if (newValue.isBlank()) "" else lastAutoFilledUrl
                     }
                 },
+
                 placeholder = "Paste a video or image link",
                 leadingIcon = AppIcon.Link,
                 trailingContent = {
@@ -418,6 +430,13 @@ fun StartScreen(onOpen: (String) -> Unit) {
                 icon = AppIcon.ArrowForward
             )
         }
+
+        Spacer(Modifier.height(AppSpacing.sm))
+        SecondaryButton(
+            text = "See downloaded media",
+            onClick = onOpenDownloads,
+            icon = AppIcon.Image
+        )
 
         Spacer(Modifier.height(AppSpacing.xl))
         Text(

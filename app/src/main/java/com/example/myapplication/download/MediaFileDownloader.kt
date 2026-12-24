@@ -159,11 +159,12 @@ private suspend fun finalizeTempFile(
     }
     val fileName = buildVerifiedFileName(item, media)
     val mimeType = media.mimeType
-    val folder = if (item.kind == MediaKind.VIDEO) {
+    val topFolder = if (item.kind == MediaKind.VIDEO) {
         Environment.DIRECTORY_MOVIES
     } else {
         Environment.DIRECTORY_PICTURES
     }
+    val folder = "$topFolder/$GRABBIT_FOLDER_NAME"
     AppLog.i(
         AREA_DOWNLOAD,
         "Publishing file=$fileName mime=$mimeType folder=$folder bytes=${file.length()}"
@@ -179,7 +180,7 @@ private suspend fun finalizeTempFile(
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$folder/")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values)
@@ -204,7 +205,7 @@ private suspend fun finalizeTempFile(
         }
     } else {
         @Suppress("DEPRECATION")
-        val dir = Environment.getExternalStoragePublicDirectory(folder)
+        val dir = File(Environment.getExternalStoragePublicDirectory(topFolder), GRABBIT_FOLDER_NAME)
         if (!dir.exists() && !dir.mkdirs()) {
             throw DownloadValidationException("Could not create folder ${dir.absolutePath}")
         }

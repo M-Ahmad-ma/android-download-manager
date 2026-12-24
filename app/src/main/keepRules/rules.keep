@@ -13,6 +13,9 @@
 # Jackson databind ships optional integrations that may not be present.
 -dontwarn com.fasterxml.jackson.**
 
+# Okio references javax.annotation.Nullable, which is not on the Android classpath.
+-dontwarn javax.annotation.Nullable
+
 # If your project uses WebView with JS, uncomment the following
 # and specify the fully qualified class name to the JavaScript interface
 # class:

@@ -241,12 +241,12 @@ fun ResolvedMediaScreen(
     }
     val selectedSummary = when {
         selectedItems.isEmpty() -> "Select the media you want to save."
-        selectedItems.size > 1 -> "${selectedItems.size} files selected • saved to Pictures or Movies"
+        selectedItems.size > 1 -> "${selectedItems.size} files selected • saved to Pictures/Grabbit or Movies/Grabbit"
         selectedItems.first().kind == MediaKind.VIDEO -> {
             val item = selectedItems.first()
-            "${item.height?.let { "${it}p" } ?: "Video"} selected • saved to Movies"
+            "${item.height?.let { "${it}p" } ?: "Video"} selected • saved to Movies/Grabbit"
         }
-        else -> "Image selected • saved to Pictures"
+        else -> "Image selected • saved to Pictures/Grabbit"
     }
 
     Column(
