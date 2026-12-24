@@ -38,7 +38,9 @@ enum class AppIcon(@param:DrawableRes val resId: Int) {
     Pinterest(R.drawable.ic_pinterest),
     TikTok(R.drawable.ic_tiktok),
     X(R.drawable.ic_x),
-    Reddit(R.drawable.ic_reddit)
+    Reddit(R.drawable.ic_reddit),
+    Lock(R.drawable.ic_lock),
+    LockOpen(R.drawable.ic_lock_open)
 }
 
 @Composable
