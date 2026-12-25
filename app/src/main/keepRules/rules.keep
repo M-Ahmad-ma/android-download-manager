@@ -5,13 +5,16 @@
 #   https://d.android.com/r/tools/r8/keep-rules
 
 # Keep annotation/signature metadata needed by Jackson's reflection-based binding.
--keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations, RuntimeInvisibleAnnotations, RuntimeVisibleParameterAnnotations, RuntimeInvisibleParameterAnnotations, AnnotationDefault
 
-# yt-dlp parses --dump-json output into these model classes with Jackson.
--keep class com.yausername.youtubedl_android.mapper.** { *; }
-
-# Jackson databind ships optional integrations that may not be present.
+# yt-dlp runtime uses Jackson reflection and library internals that R8 cannot safely
+# shrink/obfuscate (including mapper models and enum/unboxing helpers).
+-keep class com.yausername.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keep class org.apache.commons.io.** { *; }
+-keep class org.apache.commons.compress.** { *; }
 -dontwarn com.fasterxml.jackson.**
+-dontwarn org.apache.commons.**
 
 # Okio references javax.annotation.Nullable, which is not on the Android classpath.
 -dontwarn javax.annotation.Nullable
@@ -20,10 +23,3 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
-
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
