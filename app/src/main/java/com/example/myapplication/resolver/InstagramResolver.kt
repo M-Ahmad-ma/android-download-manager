@@ -59,7 +59,7 @@ private fun findShortcodeMedia(root: Any?, shortcode: String): JSONObject? {
         val code = obj.optStringOrNull("shortcode") ?: obj.optStringOrNull("code")
         val hasMedia = obj.has("display_url") || obj.has("video_url") ||
             obj.has("image_versions2") || obj.has("video_versions") ||
-            obj.has("carousel_media")
+            obj.has("carousel_media") || obj.has("edge_sidecar_to_children")
         if (code == shortcode && hasMedia) {
             exact = obj
         } else if (anyMedia == null && hasMedia && obj.has("owner")) {
@@ -158,10 +158,11 @@ private fun fetchInstagramMediaInfoApi(context: Context, shortcode: String, refe
     val mediaId = instagramMediaIdFromShortcode(shortcode) ?: return null
     val csrf = instagramCsrfToken()
     val headers = linkedMapOf(
-        "Accept" to "*/*",
+        "Accept" to "application/json, text/plain, */*",
         "X-IG-App-ID" to "936619743392459",
         "X-ASBD-ID" to "129477",
         "X-IG-WWW-Claim" to "0",
+        "X-Requested-With" to "XMLHttpRequest",
         "Referer" to referer
     )
     if (!csrf.isNullOrBlank()) headers["X-CSRFToken"] = csrf
@@ -207,25 +208,37 @@ object InstagramResolver {
         }
         AppLog.i(AREA_IG, "Resolving Instagram ${target.kind}/${target.shortcode}")
 
-        val attemptUrls = listOf(
-            "https://www.instagram.com/${target.kind}/${target.shortcode}/embed/captioned/",
-            target.canonicalUrl,
-            "https://www.instagram.com/${target.kind}/${target.shortcode}/embed/"
+        val embedCaptioned = "https://www.instagram.com/${target.kind}/${target.shortcode}/embed/captioned/"
+        val embedPlain = "https://www.instagram.com/${target.kind}/${target.shortcode}/embed/"
+        val attemptSpecs = listOf(
+            embedCaptioned to true,
+            target.canonicalUrl to true,
+            embedPlain to true,
+            // Public embed pages often expose full sidecar/carousel data even when the
+            // logged-in page is an app shell without embedded media JSON.
+            embedCaptioned to false,
+            embedPlain to false
         )
         var foundMediaNode: JSONObject? = null
         var meta: HtmlMetadata? = null
         var lastStatus = 0
         var sawLoginWall = false
-        for (attemptUrl in attemptUrls) {
+        for ((attemptUrl, useCookies) in attemptSpecs) {
             val response = HttpFetcher.fetchText(
                 context,
                 attemptUrl,
                 AREA_IG,
                 headers = mapOf(
                     "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Referer" to "https://www.instagram.com/"
+                    "Referer" to "https://www.instagram.com/",
+                    "Sec-Fetch-Dest" to "document",
+                    "Sec-Fetch-Mode" to "navigate",
+                    "Sec-Fetch-Site" to "none",
+                    "Sec-Fetch-User" to "?1",
+                    "Upgrade-Insecure-Requests" to "1"
                 ),
-                maxBytes = 4 * 1024 * 1024
+                maxBytes = 4 * 1024 * 1024,
+                useCookies = useCookies
             ).getOrNull() ?: continue
             lastStatus = response.status
             val finalPath = parseSimpleUrl(response.finalUrl)?.path?.lowercase().orEmpty()
@@ -242,8 +255,9 @@ object InstagramResolver {
             if (meta == null || htmlMeta.meta.isNotEmpty()) meta = htmlMeta
             AppLog.i(
                 AREA_IG,
-                "Fetched ${redactUrlForLog(response.finalUrl)} -> HTTP ${response.status} " +
-                    "bytes=${response.body.length} title=\"${htmlMeta.title ?: "?"}\""
+                "Fetched ${redactUrlForLog(response.finalUrl)} (cookies=$useCookies) -> " +
+                    "HTTP ${response.status} bytes=${response.body.length} " +
+                    "title=\"${htmlMeta.title ?: "?"}\""
             )
             if (response.status in 200..299) {
                 foundMediaNode = extractShortcodeMedia(response.body, target.shortcode)
@@ -325,11 +339,18 @@ object InstagramResolver {
 
         if (mediaNode != null) {
             val carousel = mediaNode.optJSONArray("carousel_media")
-            val nodes = if (carousel != null && carousel.length() > 0) {
-                (0 until carousel.length()).mapNotNull { carousel.optJSONObject(it) }
-            } else {
-                listOf(mediaNode)
+            val sidecarEdges = mediaNode.optJSONObject("edge_sidecar_to_children")
+                ?.optJSONArray("edges")
+            val nodes = when {
+                carousel != null && carousel.length() > 0 ->
+                    (0 until carousel.length()).mapNotNull { carousel.optJSONObject(it) }
+                sidecarEdges != null && sidecarEdges.length() > 0 ->
+                    (0 until sidecarEdges.length()).mapNotNull { index ->
+                        sidecarEdges.optJSONObject(index)?.optJSONObject("node")
+                    }
+                else -> listOf(mediaNode)
             }
+            AppLog.i(AREA_IG, "Instagram media nodes for ${target.shortcode}: ${nodes.size}")
             for (node in nodes) {
                 val parsed = parseMediaNode(node)
                 if (parsed?.videoUrl != null) {
