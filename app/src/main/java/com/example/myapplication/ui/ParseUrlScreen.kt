@@ -82,6 +82,8 @@ import com.example.myapplication.util.isHtmlUrl
 import com.example.myapplication.util.normalizePageUrl
 import com.example.myapplication.util.redactUrlForLog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 private sealed interface UrlUiState {
     data object Start : UrlUiState
@@ -108,6 +110,7 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
     val context = LocalContext.current
     var pendingUrl by remember { mutableStateOf("") }
     var requestId by remember { mutableStateOf(0) }
+    var resolveProgress by remember { mutableStateOf(0f) }
     var screen by remember { mutableStateOf<UrlUiState>(UrlUiState.Start) }
 
     fun goHome() {
@@ -127,6 +130,7 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
                 "site=${site?.displayName ?: "generic"}"
         )
         pendingUrl = normalized
+        resolveProgress = 0f
         screen = UrlUiState.Checking(
             site = site,
             url = normalized,
@@ -146,58 +150,72 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
         val url = pendingUrl
         val site = SiteDetector.detect(url)
         val myRequest = requestId
-        if (site != null) {
-            val result = SiteResolverRegistry.resolve(context, url)
-            if (requestId != myRequest) {
-                AppLog.d("Route", "Ignoring stale resolver result for ${redactUrlForLog(url)}")
-                return@LaunchedEffect
+        val progressJob = launch {
+            var progress = 0.04f
+            resolveProgress = progress
+            while (isActive) {
+                delay(140)
+                progress += (0.92f - progress) * 0.045f
+                resolveProgress = progress.coerceAtMost(0.92f)
             }
-            when (result) {
-                is ResolveResult.Success -> {
-                    AppLog.i(
-                        "Route",
-                        "${site.displayName} resolved -> showing ResolvedMediaScreen " +
-                            "(${result.post.media.size} item(s))"
-                    )
-                    screen = UrlUiState.Resolved(result.post)
+        }
+        try {
+            if (site != null) {
+                val result = SiteResolverRegistry.resolve(context, url)
+                if (requestId != myRequest) {
+                    AppLog.d("Route", "Ignoring stale resolver result for ${redactUrlForLog(url)}")
+                    return@LaunchedEffect
                 }
-                is ResolveResult.NeedsLogin -> {
-                    AppLog.w(
-                        "Route",
-                        "${site.displayName} needs login -> opening targeted browser: ${result.reason}"
-                    )
-                    screen = UrlUiState.Browser(
-                        url = result.url,
-                        targetSite = site,
-                        notice = "Login may be required: ${result.reason}. Log in, then tap Scan."
-                    )
+                when (result) {
+                    is ResolveResult.Success -> {
+                        AppLog.i(
+                            "Route",
+                            "${site.displayName} resolved -> showing ResolvedMediaScreen " +
+                                "(${result.post.media.size} item(s))"
+                        )
+                        screen = UrlUiState.Resolved(result.post)
+                    }
+                    is ResolveResult.NeedsLogin -> {
+                        AppLog.w(
+                            "Route",
+                            "${site.displayName} needs login -> opening targeted browser: ${result.reason}"
+                        )
+                        screen = UrlUiState.Browser(
+                            url = result.url,
+                            targetSite = site,
+                            notice = "Login may be required: ${result.reason}. Log in, then tap Scan."
+                        )
+                    }
+                    is ResolveResult.Failed -> {
+                        AppLog.w(
+                            "Route",
+                            "${site.displayName} resolution failed -> opening targeted browser: " +
+                                "${result.reason}"
+                        )
+                        screen = UrlUiState.Browser(
+                            url = result.url,
+                            targetSite = site,
+                            notice = "Could not resolve this ${site.displayName} link directly: ${result.reason}"
+                        )
+                    }
                 }
-                is ResolveResult.Failed -> {
-                    AppLog.w(
-                        "Route",
-                        "${site.displayName} resolution failed -> opening targeted browser: " +
-                            "${result.reason}"
-                    )
-                    screen = UrlUiState.Browser(
-                        url = result.url,
-                        targetSite = site,
-                        notice = "Could not resolve this ${site.displayName} link directly: ${result.reason}"
-                    )
-                }
-            }
-        } else {
-            delay(300)
-            val isHtml = isHtmlUrl(url)
-            AppLog.i(
-                "Route",
-                "Generic link ${redactUrlForLog(url)} -> isHtml=$isHtml, showing " +
-                    if (isHtml) "InAppBrowser" else "DownloadScreen"
-            )
-            screen = if (isHtml) {
-                UrlUiState.Browser(url = url, targetSite = null, notice = null)
             } else {
-                UrlUiState.File(url)
+                delay(300)
+                val isHtml = isHtmlUrl(url)
+                AppLog.i(
+                    "Route",
+                    "Generic link ${redactUrlForLog(url)} -> isHtml=$isHtml, showing " +
+                        if (isHtml) "InAppBrowser" else "DownloadScreen"
+                )
+                screen = if (isHtml) {
+                    UrlUiState.Browser(url = url, targetSite = null, notice = null)
+                } else {
+                    UrlUiState.File(url)
+                }
             }
+        } finally {
+            progressJob.cancel()
+            resolveProgress = 1f
         }
     }
 
@@ -222,11 +240,7 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
                     )
                 }
             )
-            is UrlUiState.Checking -> CheckingScreen(
-                site = current.site,
-                url = current.url,
-                message = current.message
-            )
+            is UrlUiState.Checking -> CheckingScreen(progress = resolveProgress)
             is UrlUiState.Resolved -> key(current.post.canonicalUrl) {
                 ResolvedMediaScreen(
                     post = current.post,
@@ -563,17 +577,7 @@ fun StartScreen(
 }
 
 @Composable
-fun CheckingScreen(
-    site: SupportedSite? = null,
-    url: String = "",
-    message: String = "Opening link…"
-) {
-    val colors = AppTheme.colors
-    val host = remember(url) {
-        runCatching { android.net.Uri.parse(url).host?.removePrefix("www.") }
-            .getOrNull()
-            .orEmpty()
-    }
+fun CheckingScreen(progress: Float = 0f) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -581,29 +585,6 @@ fun CheckingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        LoadingState(
-            title = when (site) {
-                SupportedSite.YOUTUBE -> "Resolving YouTube video"
-                SupportedSite.PINTEREST -> "Resolving Pinterest pin"
-                SupportedSite.FACEBOOK -> "Resolving Facebook post"
-                SupportedSite.INSTAGRAM -> "Resolving Instagram post"
-                SupportedSite.X -> "Resolving X post"
-                SupportedSite.REDDIT -> "Resolving Reddit post"
-                null -> "Checking your link"
-            },
-            message = when (site) {
-                null -> "Inspecting the link and choosing the best way to save it."
-                else -> "Finding the original media and available formats. This can take a moment."
-            },
-            platform = site
-        )
-        if (host.isNotBlank()) {
-            Spacer(Modifier.height(AppSpacing.md))
-            Text(
-                text = host,
-                style = AppTheme.typography.labelSmall,
-                color = colors.textSecondary
-            )
-        }
+        LoadingState(progress = progress)
     }
 }

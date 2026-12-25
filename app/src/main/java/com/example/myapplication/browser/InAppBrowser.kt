@@ -1121,11 +1121,7 @@ fun InAppBrowser(
                         .background(colors.background.copy(alpha = 0.95f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    LoadingState(
-                        title = "Loading page",
-                        message = loaderText,
-                        platform = targetSite
-                    )
+                    LoadingState()
                 }
             }
         }

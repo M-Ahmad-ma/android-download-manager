@@ -1,6 +1,8 @@
 package com.example.myapplication.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,12 +37,15 @@ import com.example.myapplication.ui.theme.AppTheme
 
 @Composable
 fun LoadingState(
-    title: String,
     modifier: Modifier = Modifier,
-    message: String? = null,
-    platform: SupportedSite? = null
+    progress: Float? = null
 ) {
     val colors = AppTheme.colors
+    val animatedProgress by animateFloatAsState(
+        targetValue = (progress ?: 0f).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 180),
+        label = "loadingProgress"
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -63,24 +69,23 @@ fun LoadingState(
                 fallbackTint = colors.primary
             )
         }
-        if (platform != null) {
-            Spacer(Modifier.height(AppSpacing.md))
-            PlatformBadge(site = platform)
-        }
-        Spacer(Modifier.height(AppSpacing.lg))
-        Text(
-            text = title,
-            style = AppTheme.typography.titleLarge,
-            color = colors.textPrimary,
-            textAlign = TextAlign.Center
-        )
-        if (!message.isNullOrBlank()) {
-            Spacer(Modifier.height(AppSpacing.xs))
-            Text(
-                text = message,
-                style = AppTheme.typography.bodySmall,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center
+        Spacer(Modifier.height(AppSpacing.xl))
+        val barModifier = Modifier
+            .fillMaxWidth(0.62f)
+            .height(8.dp)
+            .clip(CircleShape)
+        if (progress == null) {
+            LinearProgressIndicator(
+                modifier = barModifier,
+                color = colors.primary,
+                trackColor = colors.primaryContainer
+            )
+        } else {
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                modifier = barModifier,
+                color = colors.primary,
+                trackColor = colors.primaryContainer
             )
         }
     }

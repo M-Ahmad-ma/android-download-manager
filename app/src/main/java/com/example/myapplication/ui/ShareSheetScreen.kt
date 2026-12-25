@@ -92,6 +92,8 @@ import com.example.myapplication.util.isHtmlUrl
 import com.example.myapplication.util.normalizePageUrl
 import com.example.myapplication.util.redactUrlForLog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 private sealed interface ShareSheetState {
     data object Resolving : ShareSheetState
@@ -143,6 +145,7 @@ fun ShareSheetScreen(
     val colors = AppTheme.colors
     var state by remember { mutableStateOf<ShareSheetState>(ShareSheetState.Resolving) }
     var retryToken by remember { mutableStateOf(0) }
+    var resolveProgress by remember { mutableStateOf(0f) }
 
     LaunchedEffect(requestId, retryToken) {
         if (initialUrl.isBlank()) {
@@ -168,49 +171,64 @@ fun ShareSheetScreen(
 
         AppLog.i("ShareSheet", "Resolving shared link: ${redactUrlForLog(normalized)}")
         state = ShareSheetState.Resolving
-        val site = SiteDetector.detect(normalized)
-        if (site != null) {
-            when (val result = SiteResolverRegistry.resolve(context, normalized)) {
-                is ResolveResult.Success -> {
-                    AppLog.i(
-                        "ShareSheet",
-                        "${site.displayName} resolved in sheet: ${result.post.media.size} item(s)"
-                    )
-                    state = ShareSheetState.Resolved(result.post)
-                }
-                is ResolveResult.NeedsLogin -> {
-                    AppLog.w("ShareSheet", "Needs login: ${result.reason}")
-                    state = ShareSheetState.Error(
-                        title = "Login needed",
-                        message = result.reason,
-                        url = result.url,
-                        site = site,
-                        needsLogin = true
-                    )
-                }
-                is ResolveResult.Failed -> {
-                    AppLog.w("ShareSheet", "Resolution failed: ${result.reason}")
-                    state = ShareSheetState.Error(
-                        title = "Couldn't resolve this link",
-                        message = result.reason,
-                        url = result.url,
-                        site = site
-                    )
-                }
+        resolveProgress = 0f
+        val progressJob = launch {
+            var progress = 0.04f
+            resolveProgress = progress
+            while (isActive) {
+                delay(140)
+                progress += (0.92f - progress) * 0.045f
+                resolveProgress = progress.coerceAtMost(0.92f)
             }
-        } else {
-            delay(150)
-            val html = isHtmlUrl(normalized)
-            AppLog.i("ShareSheet", "Generic shared link isHtml=$html")
-            state = if (html) {
-                ShareSheetState.Error(
-                    title = "Open in Grabbit",
-                    message = "This link needs the built-in browser. Open it in Grabbit to find and save its media.",
-                    url = normalized
-                )
+        }
+        try {
+            val site = SiteDetector.detect(normalized)
+            if (site != null) {
+                when (val result = SiteResolverRegistry.resolve(context, normalized)) {
+                    is ResolveResult.Success -> {
+                        AppLog.i(
+                            "ShareSheet",
+                            "${site.displayName} resolved in sheet: ${result.post.media.size} item(s)"
+                        )
+                        state = ShareSheetState.Resolved(result.post)
+                    }
+                    is ResolveResult.NeedsLogin -> {
+                        AppLog.w("ShareSheet", "Needs login: ${result.reason}")
+                        state = ShareSheetState.Error(
+                            title = "Login needed",
+                            message = result.reason,
+                            url = result.url,
+                            site = site,
+                            needsLogin = true
+                        )
+                    }
+                    is ResolveResult.Failed -> {
+                        AppLog.w("ShareSheet", "Resolution failed: ${result.reason}")
+                        state = ShareSheetState.Error(
+                            title = "Couldn't resolve this link",
+                            message = result.reason,
+                            url = result.url,
+                            site = site
+                        )
+                    }
+                }
             } else {
-                ShareSheetState.Direct(normalized)
+                delay(150)
+                val html = isHtmlUrl(normalized)
+                AppLog.i("ShareSheet", "Generic shared link isHtml=$html")
+                state = if (html) {
+                    ShareSheetState.Error(
+                        title = "Open in Grabbit",
+                        message = "This link needs the built-in browser. Open it in Grabbit to find and save its media.",
+                        url = normalized
+                    )
+                } else {
+                    ShareSheetState.Direct(normalized)
+                }
             }
+        } finally {
+            progressJob.cancel()
+            resolveProgress = 1f
         }
     }
 
@@ -267,7 +285,6 @@ fun ShareSheetScreen(
                 )
                 when (val current = state) {
                     ShareSheetState.Resolving -> {
-                        val site = remember(initialUrl) { SiteDetector.detect(initialUrl) }
                         ShareSheetHeader(
                             title = "Grabbit",
                             subtitle = "Quick save",
@@ -275,20 +292,7 @@ fun ShareSheetScreen(
                             onClose = onClose
                         )
                         LoadingState(
-                            title = when (site) {
-                                SupportedSite.YOUTUBE -> "Resolving YouTube video"
-                                SupportedSite.PINTEREST -> "Resolving Pinterest pin"
-                                SupportedSite.FACEBOOK -> "Resolving Facebook post"
-                                SupportedSite.INSTAGRAM -> "Resolving Instagram post"
-                                SupportedSite.X -> "Resolving X post"
-                                SupportedSite.REDDIT -> "Resolving Reddit post"
-                                null -> "Resolving link"
-                            },
-                            message = when (site) {
-                                null -> "Finding the media behind this link."
-                                else -> "Finding the original media and available formats."
-                            },
-                            platform = site,
+                            progress = resolveProgress,
                             modifier = Modifier.padding(bottom = AppSpacing.xl)
                         )
                     }
