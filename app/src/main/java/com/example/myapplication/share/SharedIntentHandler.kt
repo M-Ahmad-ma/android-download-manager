@@ -109,15 +109,16 @@ internal fun extractSharedUrl(intent: Intent?): String {
         if (text.isNotEmpty()) texts += text
     }
 
-    addText(runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT) }.getOrNull())
-    addText(runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull())
-    runCatching {
-        intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)?.forEach { addText(it) }
+    intent.extras?.let { extras ->
+        extras.keySet().forEach { key ->
+            when (val value = extras.get(key)) {
+                is CharSequence -> addText(value)
+                is Array<*> -> value.forEach { if (it is CharSequence) addText(it) }
+                is ArrayList<*> -> value.forEach { if (it is CharSequence) addText(it) }
+                else -> Unit
+            }
+        }
     }
-    runCatching {
-        intent.getStringArrayListExtra(Intent.EXTRA_TEXT)?.forEach { addText(it) }
-    }
-    addText(runCatching { intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT) }.getOrNull())
     addText(intent.dataString)
     intent.clipData?.let { clip ->
         for (index in 0 until clip.itemCount) {
@@ -126,16 +127,6 @@ internal fun extractSharedUrl(intent: Intent?): String {
             addText(item.htmlText)
             addText(item.uri?.toString())
             addText(runCatching { item.intent?.dataString }.getOrNull())
-        }
-    }
-    runCatching {
-        intent.extras?.keySet()?.forEach { key ->
-            when (val value = intent.extras?.get(key)) {
-                is CharSequence -> addText(value)
-                is Array<*> -> value.forEach { if (it is CharSequence) addText(it) }
-                is ArrayList<*> -> value.forEach { if (it is CharSequence) addText(it) }
-                else -> Unit
-            }
         }
     }
 

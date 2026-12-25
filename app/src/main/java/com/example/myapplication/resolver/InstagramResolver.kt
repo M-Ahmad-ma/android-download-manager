@@ -5,6 +5,8 @@ import com.example.myapplication.util.AppLog
 import com.example.myapplication.util.redactUrlForLog
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigInteger
+import java.util.Base64
 
 private const val AREA_IG = "Resolve:Instagram"
 
@@ -132,6 +134,65 @@ private fun parseImageCandidateUrl(node: JSONObject): String? {
     return null
 }
 
+private fun instagramMediaIdFromShortcode(shortcode: String): String? {
+    return runCatching {
+        val padded = shortcode + "=".repeat((4 - shortcode.length % 4) % 4)
+        val bytes = Base64.getUrlDecoder().decode(padded)
+        if (bytes.isEmpty()) return null
+        BigInteger(1, bytes).toString()
+    }.getOrNull()
+}
+
+private fun instagramCsrfToken(): String? {
+    val cookie = runCatching {
+        android.webkit.CookieManager.getInstance().getCookie("https://www.instagram.com/")
+    }.getOrNull() ?: return null
+    return cookie.split(';')
+        .map { it.trim() }
+        .firstOrNull { it.startsWith("csrftoken=") }
+        ?.substringAfter('=')
+        ?.takeIf { it.isNotBlank() }
+}
+
+private fun fetchInstagramMediaInfoApi(context: Context, shortcode: String, referer: String): JSONObject? {
+    val mediaId = instagramMediaIdFromShortcode(shortcode) ?: return null
+    val csrf = instagramCsrfToken()
+    val headers = linkedMapOf(
+        "Accept" to "*/*",
+        "X-IG-App-ID" to "936619743392459",
+        "X-ASBD-ID" to "129477",
+        "X-IG-WWW-Claim" to "0",
+        "Referer" to referer
+    )
+    if (!csrf.isNullOrBlank()) headers["X-CSRFToken"] = csrf
+    val urls = listOf(
+        "https://www.instagram.com/api/v1/media/$mediaId/info/",
+        "https://i.instagram.com/api/v1/media/$mediaId/info/"
+    )
+    for (url in urls) {
+        val response = HttpFetcher.fetchText(
+            context = context,
+            url = url,
+            area = AREA_IG,
+            headers = headers,
+            maxBytes = 4 * 1024 * 1024
+        ).getOrNull() ?: continue
+        AppLog.i(
+            AREA_IG,
+            "Media info API ${redactUrlForLog(url)} -> HTTP ${response.status} " +
+                "bytes=${response.body.length}"
+        )
+        if (response.status !in 200..299) continue
+        val parsed = parseJsonValueOrNull(response.body) as? JSONObject ?: continue
+        val items = parsed.optJSONArray("items") ?: continue
+        val item = items.optJSONObject(0) ?: continue
+        val hasMedia = item.has("carousel_media") || item.has("image_versions2") ||
+            item.has("video_versions") || item.has("display_url") || item.has("video_url")
+        if (hasMedia) return item
+    }
+    return null
+}
+
 object InstagramResolver {
     fun resolve(context: Context, rawUrl: String): ResolveResult {
         runCatching { android.webkit.CookieManager.getInstance().flush() }
@@ -192,6 +253,16 @@ object InstagramResolver {
                 }
             }
         }
+        if (foundMediaNode == null) {
+            foundMediaNode = fetchInstagramMediaInfoApi(
+                context = context,
+                shortcode = target.shortcode,
+                referer = target.canonicalUrl
+            )
+            if (foundMediaNode != null) {
+                AppLog.i(AREA_IG, "Found media via Instagram media-info API for ${target.shortcode}")
+            }
+        }
         val metadata = meta ?: HtmlMetadata(emptyMap(), null)
 
         val images = mutableListOf<ResolvedMediaItem>()
@@ -203,8 +274,11 @@ object InstagramResolver {
         val mediaNode = foundMediaNode
         val caption = mediaNode?.optJSONObject("edge_media_to_caption")
             ?.optJSONArray("edges")?.optJSONObject(0)?.optJSONObject("node")?.optStringOrNull("text")
+            ?: mediaNode?.optJSONObject("caption")?.optStringOrNull("text")
+            ?: mediaNode?.optStringOrNull("text")
             ?: metadata.firstMeta("og:description")
         val author = mediaNode?.optJSONObject("owner")?.optStringOrNull("username")
+            ?: mediaNode?.optJSONObject("user")?.optStringOrNull("username")
             ?: metadata.firstMeta("og:title")?.substringBefore(" on Instagram", "")?.takeIf { it.isNotBlank() }
         val title = caption?.lineSequence()?.firstOrNull()?.trim()?.take(90)?.takeIf { it.isNotBlank() }
             ?: metadata.title?.takeIf { it.isNotBlank() }
