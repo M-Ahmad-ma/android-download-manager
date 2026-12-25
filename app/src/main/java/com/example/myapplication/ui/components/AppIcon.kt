@@ -41,7 +41,9 @@ enum class AppIcon(@param:DrawableRes val resId: Int) {
     Reddit(R.drawable.ic_reddit),
     Lock(R.drawable.ic_lock),
     LockOpen(R.drawable.ic_lock_open),
-    Fingerprint(R.drawable.ic_fingerprint)
+    Fingerprint(R.drawable.ic_fingerprint),
+    Account(R.drawable.ic_account),
+    Google(R.drawable.ic_google)
 }
 
 @Composable

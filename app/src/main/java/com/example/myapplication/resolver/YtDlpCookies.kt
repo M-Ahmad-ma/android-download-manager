@@ -24,6 +24,17 @@ object YtDlpCookies {
         }
     }
 
+    private fun cookieHostAliases(host: String): List<String> {
+        val clean = host.lowercase().removePrefix("www.").removePrefix("m.").removePrefix("mbasic.")
+        return when {
+            clean == "x.com" || clean.endsWith(".x.com") ->
+                listOf(clean, "twitter.com").distinct()
+            clean == "twitter.com" || clean.endsWith(".twitter.com") ->
+                listOf(clean, "x.com").distinct()
+            else -> listOf(clean)
+        }
+    }
+
     fun writeCookieFile(context: Context, pageUrl: String, targetFile: File): Boolean {
         val parsed = parseSimpleUrl(pageUrl) ?: return false
         val host = parsed.host
@@ -31,31 +42,32 @@ object YtDlpCookies {
         return try {
             runCatching { CookieManager.getInstance().flush() }
             val cookieManager = CookieManager.getInstance()
-            val siteUrl = if (parsed.scheme == "http") "http://$host/" else "https://$host/"
-            val rawCookie = cookieManager.getCookie(siteUrl)
-                ?.takeIf { it.isNotBlank() }
-                ?: cookieManager.getCookie("https://$host")?.takeIf { it.isNotBlank() }
-            if (rawCookie.isNullOrBlank()) {
-                AppLog.d(AREA, "No WebView cookies available for $host")
-                return false
-            }
-            val domain = cookieDomain(host)
             val lines = mutableListOf<String>()
-            rawCookie.split(';').forEach { part ->
-                val trimmed = part.trim()
-                if (trimmed.isEmpty()) return@forEach
-                val name = trimmed.substringBefore('=', "").trim()
-                val value = trimmed.substringAfter('=', "").trim()
-                if (name.isBlank() || value.isEmpty()) return@forEach
-                if (name.any { it == '\t' || it == '\n' || it == '\r' } ||
-                    value.any { it == '\t' || it == '\n' || it == '\r' }
-                ) {
-                    return@forEach
+            val seenLines = mutableSetOf<String>()
+            cookieHostAliases(host).forEach { cookieHost ->
+                val siteUrl = if (parsed.scheme == "http") "http://$cookieHost/" else "https://$cookieHost/"
+                val rawCookie = cookieManager.getCookie(siteUrl)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: cookieManager.getCookie("https://www.$cookieHost/")?.takeIf { it.isNotBlank() }
+                if (rawCookie.isNullOrBlank()) return@forEach
+                val domain = cookieDomain(cookieHost)
+                rawCookie.split(';').forEach { part ->
+                    val trimmed = part.trim()
+                    if (trimmed.isEmpty()) return@forEach
+                    val name = trimmed.substringBefore('=', "").trim()
+                    val value = trimmed.substringAfter('=', "").trim()
+                    if (name.isBlank() || value.isEmpty()) return@forEach
+                    if (name.any { it == '\t' || it == '\n' || it == '\r' } ||
+                        value.any { it == '\t' || it == '\n' || it == '\r' }
+                    ) {
+                        return@forEach
+                    }
+                    val line = "$domain\tTRUE\t/\tTRUE\t0\t$name\t$value"
+                    if (seenLines.add(line)) lines += line
                 }
-                lines += "$domain\tTRUE\t/\tTRUE\t0\t$name\t$value"
             }
             if (lines.isEmpty()) {
-                AppLog.d(AREA, "WebView cookies for $host produced no usable entries")
+                AppLog.d(AREA, "No usable WebView cookies available for $host")
                 return false
             }
             targetFile.parentFile?.mkdirs()

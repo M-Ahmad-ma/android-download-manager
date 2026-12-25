@@ -9,6 +9,8 @@ import kotlinx.coroutines.withContext
 object SiteResolverRegistry {
     suspend fun resolve(context: Context, url: String): ResolveResult = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
+        runCatching { android.webkit.CookieManager.getInstance().setAcceptCookie(true) }
+        runCatching { android.webkit.CookieManager.getInstance().flush() }
         val site = SiteDetector.detect(url)
         if (site == null) {
             return@withContext ResolveResult.Failed(

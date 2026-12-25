@@ -1,0 +1,219 @@
+package com.example.myapplication.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.myapplication.ui.components.AppIcon
+import com.example.myapplication.ui.components.AppIconView
+import com.example.myapplication.ui.components.IconActionButton
+import com.example.myapplication.ui.components.SurfaceCard
+import com.example.myapplication.ui.theme.AppShapes
+import com.example.myapplication.ui.theme.AppSpacing
+import com.example.myapplication.ui.theme.AppTheme
+
+private data class AccountProvider(
+    val label: String,
+    val subtitle: String,
+    val icon: AppIcon,
+    val color: Color,
+    val loginUrl: String
+)
+
+private val ACCOUNT_PROVIDERS = listOf(
+    AccountProvider(
+        label = "Google",
+        subtitle = "Add or switch Google account for Google sign-in",
+        icon = AppIcon.Google,
+        color = Color(0xFF4285F4),
+        loginUrl = "https://accounts.google.com/"
+    ),
+    AccountProvider(
+        label = "Instagram",
+        subtitle = "Sign in to Instagram",
+        icon = AppIcon.Instagram,
+        color = Color(0xFFE1306C),
+        loginUrl = "https://www.instagram.com/accounts/login/"
+    ),
+    AccountProvider(
+        label = "Facebook",
+        subtitle = "Sign in to Facebook",
+        icon = AppIcon.Facebook,
+        color = Color(0xFF1877F2),
+        loginUrl = "https://www.facebook.com/login/"
+    ),
+    AccountProvider(
+        label = "Pinterest",
+        subtitle = "Sign in to Pinterest",
+        icon = AppIcon.Pinterest,
+        color = Color(0xFFE60023),
+        loginUrl = "https://www.pinterest.com/login/"
+    ),
+    AccountProvider(
+        label = "TikTok",
+        subtitle = "Sign in to TikTok",
+        icon = AppIcon.TikTok,
+        color = Color(0xFF111111),
+        loginUrl = "https://www.tiktok.com/login"
+    ),
+    AccountProvider(
+        label = "X",
+        subtitle = "Sign in to X / Twitter",
+        icon = AppIcon.X,
+        color = Color(0xFF111111),
+        loginUrl = "https://x.com/i/flow/login"
+    ),
+    AccountProvider(
+        label = "Reddit",
+        subtitle = "Sign in to Reddit",
+        icon = AppIcon.Reddit,
+        color = Color(0xFFFF4500),
+        loginUrl = "https://www.reddit.com/login/"
+    )
+)
+
+@Composable
+fun AccountsScreen(
+    onExit: () -> Unit,
+    onOpenLogin: (url: String, label: String) -> Unit
+) {
+    val colors = AppTheme.colors
+    BackHandler { onExit() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = AppSpacing.screenHorizontal)
+    ) {
+        Spacer(Modifier.height(AppSpacing.xs))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconActionButton(
+                icon = AppIcon.ArrowBack,
+                contentDescription = "Back to home",
+                onClick = onExit,
+                showBorder = false,
+                containerColor = Color.Transparent
+            )
+            Spacer(Modifier.width(AppSpacing.xs))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Accounts & logins",
+                    style = AppTheme.typography.titleLarge,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Keep your social sessions signed in",
+                    style = AppTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+        }
+
+        Spacer(Modifier.height(AppSpacing.lg))
+        SurfaceCard(
+            shape = RoundedCornerShape(AppShapes.card),
+            contentPadding = PaddingValues(AppSpacing.md)
+        ) {
+            Text(
+                text = "SIGN IN ONCE",
+                style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+                color = colors.textSecondary
+            )
+            Spacer(Modifier.height(AppSpacing.xs))
+            Text(
+                text = "Add your Google account or sign in to social apps here. Grabbit keeps " +
+                    "the browser session so shared links and the in-app browser stay logged in.",
+                style = AppTheme.typography.bodyMedium,
+                color = colors.textSecondary
+            )
+        }
+
+        Spacer(Modifier.height(AppSpacing.lg))
+        Text(
+            text = "CHOOSE A SERVICE",
+            style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+            color = colors.textSecondary
+        )
+        Spacer(Modifier.height(AppSpacing.xs))
+        Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+            ACCOUNT_PROVIDERS.forEach { provider ->
+                SurfaceCard(
+                    shape = RoundedCornerShape(AppShapes.input),
+                    contentPadding = PaddingValues(AppSpacing.sm),
+                    onClick = { onOpenLogin(provider.loginUrl, provider.label) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(provider.color),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AppIconView(
+                                icon = provider.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                                tint = Color.White
+                            )
+                        }
+                        Spacer(Modifier.width(AppSpacing.sm))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = provider.label,
+                                style = AppTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = provider.subtitle,
+                                style = AppTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(AppSpacing.xs))
+                        AppIconView(
+                            icon = AppIcon.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = colors.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(AppSpacing.xl))
+    }
+}

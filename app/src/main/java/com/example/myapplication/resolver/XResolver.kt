@@ -14,13 +14,29 @@ fun parseXTarget(rawUrl: String): XTarget? {
     val isXHost = host == "x.com" || host.endsWith(".x.com") ||
         host == "twitter.com" || host.endsWith(".twitter.com")
     if (!isXHost) return null
-    val match = Regex("/status(?:es)?/(\\d+)", RegexOption.IGNORE_CASE)
-        .find(parsed.path)
+    val segments = parsed.path.split('/').filter { it.isNotBlank() }
+    val statusIndex = segments.indexOfFirst {
+        it.equals("status", ignoreCase = true) || it.equals("statuses", ignoreCase = true)
+    }
+    val statusId = segments.getOrNull(statusIndex + 1)
+        ?.takeIf { it.matches(Regex("[0-9]+")) }
+        ?: Regex("/status(?:es)?/(\\d+)", RegexOption.IGNORE_CASE)
+            .find(parsed.path)?.groupValues?.getOrNull(1)
         ?: return null
-    val statusId = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
+    val username = if (statusIndex > 0) {
+        segments.getOrNull(statusIndex - 1)
+            ?.takeIf { it.lowercase() !in setOf("i", "web", "status", "statuses") }
+    } else {
+        null
+    }
+    val canonicalPath = if (username != null) {
+        "/$username/status/$statusId"
+    } else {
+        "/i/status/$statusId"
+    }
     return XTarget(
         statusId = statusId,
-        canonicalUrl = "https://x.com/i/status/$statusId"
+        canonicalUrl = "https://twitter.com$canonicalPath"
     )
 }
 

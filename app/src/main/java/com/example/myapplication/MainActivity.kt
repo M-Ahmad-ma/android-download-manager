@@ -3,6 +3,7 @@ package com.example.myapplication
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -84,5 +85,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(this, intent) { deliverIncomingLink(it) }
+    }
+
+    override fun onPause() {
+        runCatching { CookieManager.getInstance().setAcceptCookie(true) }
+        runCatching { CookieManager.getInstance().flush() }
+        super.onPause()
     }
 }

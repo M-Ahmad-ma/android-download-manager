@@ -52,7 +52,7 @@ private fun buildYtDlpSelector(height: Int?): String {
     val cap = "height<=$height"
     return "bestvideo[$cap][ext=mp4]+bestaudio[ext=m4a]/" +
         "bestvideo[$cap]+bestaudio/" +
-        "best[$cap][ext=mp4]/best[$cap]"
+        "best[$cap][ext=mp4]/best[$cap]/best"
 }
 
 private fun buildQualityChoices(info: VideoInfo): List<YtDlpQualityChoice> {
@@ -263,7 +263,7 @@ object YtDlpVideoResolver {
                 sizeBytes = choice.sizeBytes,
                 sourceSite = site,
                 fileNameHint = title,
-                requiresAudio = true,
+                requiresAudio = site != SupportedSite.X && site != SupportedSite.REDDIT,
                 ytDlpSpec = YtDlpSpec(
                     sourceUrl = sourceUrl,
                     formatSelector = choice.selector,

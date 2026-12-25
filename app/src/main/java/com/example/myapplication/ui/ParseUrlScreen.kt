@@ -100,6 +100,7 @@ private sealed interface UrlUiState {
 
     data class File(val url: String) : UrlUiState
     data object Downloads : UrlUiState
+    data object Accounts : UrlUiState
 }
 
 @Composable
@@ -212,6 +213,7 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
             is UrlUiState.Start -> StartScreen(
                 onOpen = { openLink(it) },
                 onOpenDownloads = { screen = UrlUiState.Downloads },
+                onOpenAccounts = { screen = UrlUiState.Accounts },
                 onOpenBrowser = { browserUrl ->
                     screen = UrlUiState.Browser(
                         url = browserUrl,
@@ -255,6 +257,18 @@ fun ParseUrl(initialUrl: String = "", initialRequestId: Long = 0L) {
             }
             is UrlUiState.Downloads -> key(current) {
                 DownloadsScreen(onExit = { goHome() })
+            }
+            is UrlUiState.Accounts -> key(current) {
+                AccountsScreen(
+                    onExit = { goHome() },
+                    onOpenLogin = { loginUrl, label ->
+                        screen = UrlUiState.Browser(
+                            url = loginUrl,
+                            targetSite = null,
+                            notice = "Sign in to $label. Your session will be saved for shared links."
+                        )
+                    }
+                )
             }
         }
     }
@@ -334,6 +348,7 @@ private fun BrowserShortcutItem(
 fun StartScreen(
     onOpen: (String) -> Unit,
     onOpenDownloads: () -> Unit = {},
+    onOpenAccounts: () -> Unit = {},
     onOpenBrowser: (String) -> Unit = onOpen
 ) {
     val context = LocalContext.current
@@ -514,6 +529,13 @@ fun StartScreen(
             text = "See downloaded media",
             onClick = onOpenDownloads,
             icon = AppIcon.Image
+        )
+
+        Spacer(Modifier.height(AppSpacing.xs))
+        SecondaryButton(
+            text = "Accounts & logins",
+            onClick = onOpenAccounts,
+            icon = AppIcon.Account
         )
 
         Spacer(Modifier.height(AppSpacing.sm))
