@@ -151,10 +151,10 @@ object InstagramResolver {
             target.canonicalUrl,
             "https://www.instagram.com/${target.kind}/${target.shortcode}/embed/"
         )
-        var anyHtml = ""
         var foundMediaNode: JSONObject? = null
         var meta: HtmlMetadata? = null
         var lastStatus = 0
+        var sawLoginWall = false
         for (attemptUrl in attemptUrls) {
             val response = HttpFetcher.fetchText(
                 context,
@@ -167,7 +167,16 @@ object InstagramResolver {
                 maxBytes = 4 * 1024 * 1024
             ).getOrNull() ?: continue
             lastStatus = response.status
-            if (response.body.isNotBlank()) anyHtml += "\n" + response.body
+            val finalPath = parseSimpleUrl(response.finalUrl)?.path?.lowercase().orEmpty()
+            val bodyLower = response.body.take(250_000).lowercase()
+            if (response.status == 401 || finalPath.contains("/accounts/login") ||
+                finalPath.contains("/challenge") || finalPath.contains("/checkpoint") ||
+                bodyLower.contains("id=\"login_form\"") ||
+                bodyLower.contains("name=\"login_form\"") ||
+                bodyLower.contains("please wait a few minutes before you try again")
+            ) {
+                sawLoginWall = true
+            }
             val htmlMeta = extractHtmlMetadata(response.body)
             if (meta == null || htmlMeta.meta.isNotEmpty()) meta = htmlMeta
             AppLog.i(
@@ -267,19 +276,40 @@ object InstagramResolver {
 
         val media = videos + images
         if (media.isEmpty()) {
-            val lower = anyHtml.lowercase()
-            val needsLogin = lastStatus in listOf(401, 403, 429) ||
-                lower.contains("login") || lower.contains("checkpoint") || lower.contains("captcha")
-            val reason = if (needsLogin) {
-                "Instagram requires login or verification for this post"
-            } else {
-                "No downloadable Instagram media was found for this post"
-            }
-            AppLog.w(AREA_IG, reason)
-            return if (needsLogin) {
-                ResolveResult.NeedsLogin(SupportedSite.INSTAGRAM, target.canonicalUrl, reason)
-            } else {
-                ResolveResult.Failed(SupportedSite.INSTAGRAM, target.canonicalUrl, reason)
+            // Instagram pages change frequently; use the yt-dlp extractor with the WebView
+            // session cookies as a fallback for posts/reels the HTML parser misses.
+            AppLog.i(AREA_IG, "No media in HTML for ${target.shortcode}; trying yt-dlp fallback")
+            val ytDlpOutcome = YtDlpVideoResolver.resolve(
+                context = context,
+                sourceUrl = target.canonicalUrl,
+                site = SupportedSite.INSTAGRAM,
+                fallbackTitle = title,
+                fallbackThumbnail = metadata.firstMeta("og:image")
+            )
+            when (ytDlpOutcome) {
+                is YtDlpResolveOutcome.Success -> {
+                    AppLog.i(
+                        AREA_IG,
+                        "Resolved Instagram ${target.shortcode} via yt-dlp fallback: " +
+                            "${ytDlpOutcome.post.media.size} item(s)"
+                    )
+                    return ResolveResult.Success(ytDlpOutcome.post)
+                }
+                is YtDlpResolveOutcome.Failure -> {
+                    AppLog.w(AREA_IG, "yt-dlp Instagram fallback failed: ${ytDlpOutcome.reason}")
+                    val needsLogin = sawLoginWall || ytDlpOutcome.needsLogin ||
+                        lastStatus in listOf(401, 403, 429)
+                    val reason = if (needsLogin) {
+                        "Instagram requires login or verification for this post: ${ytDlpOutcome.reason}"
+                    } else {
+                        "No downloadable Instagram media was found for this post: ${ytDlpOutcome.reason}"
+                    }
+                    return if (needsLogin) {
+                        ResolveResult.NeedsLogin(SupportedSite.INSTAGRAM, target.canonicalUrl, reason)
+                    } else {
+                        ResolveResult.Failed(SupportedSite.INSTAGRAM, target.canonicalUrl, reason)
+                    }
+                }
             }
         }
 
