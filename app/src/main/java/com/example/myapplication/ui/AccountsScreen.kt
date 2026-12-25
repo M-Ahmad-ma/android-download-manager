@@ -20,20 +20,33 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.myapplication.resolver.YtDlpManager
 import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
 import com.example.myapplication.ui.components.IconActionButton
+import com.example.myapplication.ui.components.PrimaryButton
+import com.example.myapplication.ui.components.SecondaryButton
 import com.example.myapplication.ui.components.SurfaceCard
 import com.example.myapplication.ui.theme.AppShapes
 import com.example.myapplication.ui.theme.AppSpacing
 import com.example.myapplication.ui.theme.AppTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class AccountProvider(
     val label: String,
@@ -100,7 +113,18 @@ fun AccountsScreen(
     onExit: () -> Unit,
     onOpenLogin: (url: String, label: String) -> Unit
 ) {
+    val context = LocalContext.current
     val colors = AppTheme.colors
+    val scope = rememberCoroutineScope()
+    var ytDlpVersion by remember { mutableStateOf<String?>(null) }
+    var ytDlpUpdating by remember { mutableStateOf(false) }
+    var ytDlpStatus by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        ytDlpVersion = withContext(Dispatchers.IO) {
+            YtDlpManager.currentVersion(context)
+        }
+    }
     BackHandler { onExit() }
     Column(
         modifier = Modifier
@@ -213,6 +237,69 @@ fun AccountsScreen(
                     }
                 }
             }
+        }
+        Spacer(Modifier.height(AppSpacing.xl))
+        Text(
+            text = "DOWNLOADER ENGINE",
+            style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
+            color = colors.textSecondary
+        )
+        Spacer(Modifier.height(AppSpacing.xs))
+        SurfaceCard(
+            shape = RoundedCornerShape(AppShapes.card),
+            contentPadding = PaddingValues(AppSpacing.md)
+        ) {
+            Text(
+                text = "yt-dlp",
+                style = AppTheme.typography.titleMedium,
+                color = colors.textPrimary
+            )
+            Spacer(Modifier.height(AppSpacing.xxs))
+            Text(
+                text = "Version: ${ytDlpVersion ?: "Checking…"}",
+                style = AppTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+            Spacer(Modifier.height(AppSpacing.xxs))
+            Text(
+                text = "Used for YouTube, X/Twitter and Reddit. Updates automatically when the " +
+                    "engine gets old, or update it manually here.",
+                style = AppTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+            if (ytDlpStatus.isNotBlank()) {
+                Spacer(Modifier.height(AppSpacing.sm))
+                Text(
+                    text = ytDlpStatus,
+                    style = AppTheme.typography.bodySmall,
+                    color = colors.primary
+                )
+            }
+            Spacer(Modifier.height(AppSpacing.md))
+            SecondaryButton(
+                text = "Update yt-dlp",
+                onClick = {
+                    if (ytDlpUpdating) return@SecondaryButton
+                    ytDlpUpdating = true
+                    ytDlpStatus = ""
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            YtDlpManager.updateBinary(context, force = true)
+                        }
+                        ytDlpVersion = withContext(Dispatchers.IO) {
+                            YtDlpManager.currentVersion(context)
+                        }
+                        ytDlpUpdating = false
+                        ytDlpStatus = if (ok) {
+                            "yt-dlp updated successfully"
+                        } else {
+                            "Update failed. Check your connection and try again."
+                        }
+                    }
+                },
+                loading = ytDlpUpdating,
+                icon = AppIcon.Refresh
+            )
         }
         Spacer(Modifier.height(AppSpacing.xl))
     }

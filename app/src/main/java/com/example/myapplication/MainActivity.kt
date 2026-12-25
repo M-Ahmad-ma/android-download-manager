@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch(Dispatchers.IO) {
             YtDlpManager.ensureInitialized(applicationContext)
+            YtDlpManager.checkAndAutoUpdate(applicationContext)
         }
         handleIncomingIntent(this, intent) { deliverIncomingLink(it) }
 
