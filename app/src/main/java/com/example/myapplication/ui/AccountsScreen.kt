@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,18 +34,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.LifecycleOwner
-import com.example.myapplication.clipboard.ClipboardAccessibilityService
 import com.example.myapplication.resolver.YtDlpManager
 import com.example.myapplication.ui.components.AppIcon
 import com.example.myapplication.ui.components.AppIconView
 import com.example.myapplication.ui.components.IconActionButton
 import com.example.myapplication.ui.components.PrimaryButton
 import com.example.myapplication.ui.components.SecondaryButton
-import com.example.myapplication.ui.components.StatusBadge
-import com.example.myapplication.ui.components.StatusTone
 import com.example.myapplication.ui.components.SurfaceCard
 import com.example.myapplication.ui.theme.AppShapes
 import com.example.myapplication.ui.theme.AppSpacing
@@ -125,23 +118,6 @@ fun AccountsScreen(
     val scope = rememberCoroutineScope()
     var ytDlpVersion by remember { mutableStateOf<String?>(null) }
     var ytDlpUpdating by remember { mutableStateOf(false) }
-    var clipboardWatcherEnabled by remember {
-        mutableStateOf(ClipboardAccessibilityService.isEnabled(context))
-    }
-    val lifecycleOwner = context as? LifecycleOwner
-    DisposableEffect(lifecycleOwner) {
-        if (lifecycleOwner == null) {
-            onDispose { }
-        } else {
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    clipboardWatcherEnabled = ClipboardAccessibilityService.isEnabled(context)
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-        }
-    }
     var ytDlpStatus by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
@@ -261,50 +237,6 @@ fun AccountsScreen(
                     }
                 }
             }
-        }
-        Spacer(Modifier.height(AppSpacing.xl))
-        Text(
-            text = "CLIPBOARD WATCHER",
-            style = AppTheme.typography.labelSmall.copy(letterSpacing = 0.9.sp),
-            color = colors.textSecondary
-        )
-        Spacer(Modifier.height(AppSpacing.xs))
-        SurfaceCard(
-            shape = RoundedCornerShape(AppShapes.card),
-            contentPadding = PaddingValues(AppSpacing.md)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Copied media links",
-                    style = AppTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                StatusBadge(
-                    text = if (clipboardWatcherEnabled) "ACTIVE" else "OFF",
-                    tone = if (clipboardWatcherEnabled) StatusTone.SUCCESS else StatusTone.NEUTRAL
-                )
-            }
-            Spacer(Modifier.height(AppSpacing.xxs))
-            Text(
-                text = "Experimental: watches for copied image or video links and shows a small " +
-                    "download sheet over your current app. Requires Android Accessibility access.",
-                style = AppTheme.typography.bodySmall,
-                color = colors.textSecondary
-            )
-            Spacer(Modifier.height(AppSpacing.md))
-            SecondaryButton(
-                text = if (clipboardWatcherEnabled) {
-                    "Open Accessibility settings"
-                } else {
-                    "Enable clipboard watcher"
-                },
-                onClick = { ClipboardAccessibilityService.openAccessibilitySettings(context) },
-                icon = AppIcon.Link
-            )
         }
         Spacer(Modifier.height(AppSpacing.xl))
         Text(
