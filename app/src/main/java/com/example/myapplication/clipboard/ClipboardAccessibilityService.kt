@@ -43,7 +43,6 @@ class ClipboardAccessibilityService : AccessibilityService() {
     private val dismissRunnable = Runnable { dismissOverlay() }
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        AppLog.d(AREA, "Clipboard listener callback fired")
         handler.post { handleClipboardChanged() }
     }
 
@@ -52,23 +51,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
         AppLog.i(AREA, "Accessibility clipboard watcher connected")
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        val registered = runCatching {
-            clipboardManager?.addPrimaryClipChangedListener(clipListener)
-            clipboardManager != null
-        }.getOrElse { error ->
-            AppLog.e(AREA, "Failed to register clipboard listener", error)
-            false
-        }
-        AppLog.i(
-            AREA,
-            "Clipboard listener registered=$registered windowManager=${windowManager != null} " +
-                "events=${serviceInfo?.eventTypes}"
-        )
-    }
-
-    override fun onUnbind(intent: Intent?): Boolean {
-        AppLog.i(AREA, "Accessibility clipboard watcher unbound")
-        return super.onUnbind(intent)
+        clipboardManager?.addPrimaryClipChangedListener(clipListener)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -84,78 +67,29 @@ class ClipboardAccessibilityService : AccessibilityService() {
     }
 
     private fun handleClipboardChanged() {
-        val manager = clipboardManager
-        if (manager == null) {
-            AppLog.w(AREA, "Clipboard change ignored: ClipboardManager is null")
-            return
-        }
-        val clip = try {
-            manager.primaryClip
-        } catch (error: Throwable) {
-            AppLog.e(AREA, "Clipboard read failed (background clipboard restriction?)", error)
-            return
-        }
-        if (clip == null) {
-            AppLog.w(AREA, "Clipboard change ignored: primaryClip is null (access denied?)")
-            return
-        }
-        if (clip.itemCount <= 0) {
-            AppLog.d(AREA, "Clipboard change ignored: clip has no items")
-            return
-        }
-        val text = try {
-            clip.getItemAt(0).coerceToText(this)?.toString()?.trim().orEmpty()
-        } catch (error: Throwable) {
-            AppLog.w(AREA, "Could not convert clipboard item to text", error)
-            return
-        }
-        AppLog.d(
-            AREA,
-            "Clipboard changed: items=${clip.itemCount} textLength=${text.length} " +
-                "preview=\"${text.take(140).replace(Regex("\\s+"), " ")}\""
-        )
-        if (text.isEmpty()) {
-            AppLog.d(AREA, "Clipboard change ignored: text is empty")
-            return
-        }
-        val rawUrl = extractUrlFromText(text)
-        if (rawUrl == null || !rawUrl.startsWith("http", ignoreCase = true)) {
-            AppLog.d(AREA, "Clipboard change ignored: no http(s) URL extracted")
-            return
-        }
-        val mediaType = detectDirectMedia(rawUrl)
-        if (mediaType == null) {
-            AppLog.d(
-                AREA,
-                "Clipboard URL is not a direct image/video link: ${redactUrlForLog(rawUrl)}"
-            )
-            return
-        }
+        val manager = clipboardManager ?: return
+        val clip = runCatching { manager.primaryClip }.getOrNull() ?: return
+        if (clip.itemCount <= 0) return
+        val text = runCatching { clip.getItemAt(0).coerceToText(this)?.toString() }
+            .getOrNull()
+            ?.trim()
+            .orEmpty()
+        if (text.isEmpty()) return
+        val url = extractUrlFromText(text)?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return
+        val mediaType = detectDirectMedia(url) ?: return
         val now = System.currentTimeMillis()
-        if (rawUrl == lastHandledUrl && now - lastHandledAt < 3_000L) {
-            AppLog.d(AREA, "Duplicate copied URL ignored (debounce): ${redactUrlForLog(rawUrl)}")
-            return
-        }
-        lastHandledUrl = rawUrl
+        if (url == lastHandledUrl && now - lastHandledAt < 3_000L) return
+        lastHandledUrl = url
         lastHandledAt = now
-        AppLog.i(AREA, "Detected copied ${mediaType.label} link: ${redactUrlForLog(rawUrl)}")
-        showOverlay(rawUrl, mediaType)
+        AppLog.i(AREA, "Detected copied ${mediaType.label} link: ${redactUrlForLog(url)}")
+        showOverlay(url, mediaType)
     }
 
     private fun detectDirectMedia(url: String): CopiedMediaType? {
-        val uri = runCatching { Uri.parse(url) }.getOrNull()
-        if (uri == null) {
-            AppLog.d(AREA, "URL parse failed: ${redactUrlForLog(url)}")
-            return null
-        }
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
         val extension = uri.path?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
         val isVideo = extension in VIDEO_EXTENSIONS || isLikelyVideoUrl(url)
         val isImage = extension in IMAGE_EXTENSIONS || isLikelyImageUrl(url)
-        AppLog.d(
-            AREA,
-            "Media check host=${uri.host} ext=${extension.ifBlank { "none" }} " +
-                "isVideo=$isVideo isImage=$isImage"
-        )
         return when {
             isVideo -> CopiedMediaType.Video
             isImage -> CopiedMediaType.Image
@@ -216,7 +150,6 @@ class ClipboardAccessibilityService : AccessibilityService() {
             view.animate().alpha(1f).translationY(0f).setDuration(180L).start()
             handler.removeCallbacks(dismissRunnable)
             handler.postDelayed(dismissRunnable, 12_000L)
-            AppLog.i(AREA, "Clipboard overlay shown for ${redactUrlForLog(url)}")
         }.onFailure { error ->
             AppLog.w(AREA, "Could not show clipboard overlay", error)
         }
@@ -228,7 +161,6 @@ class ClipboardAccessibilityService : AccessibilityService() {
             isVideo = mediaType == CopiedMediaType.Video,
             pageUrl = url
         )
-        AppLog.i(AREA, "Download clicked in clipboard overlay: ${redactUrlForLog(url)}")
         val started = runCatching {
             DownloadService.start(applicationContext, listOf(item), url)
             true
@@ -236,7 +168,6 @@ class ClipboardAccessibilityService : AccessibilityService() {
             AppLog.w(AREA, "Could not start background download from overlay", error)
             false
         }
-        AppLog.i(AREA, "Background download start result=$started")
         Toast.makeText(
             this,
             if (started) {
@@ -253,7 +184,6 @@ class ClipboardAccessibilityService : AccessibilityService() {
         val view = overlayView ?: return
         overlayView = null
         runCatching { windowManager?.removeView(view) }
-        AppLog.d(AREA, "Clipboard overlay dismissed")
     }
 
     private enum class CopiedMediaType(val label: String) {
