@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Grabbit</string>
+    <string name="clipboard_watcher_label">Grabbit clipboard watcher</string>
+    <string name="clipboard_watcher_description">Detects copied image or video links and shows a small download sheet when you copy them.</string>
 </resources>
